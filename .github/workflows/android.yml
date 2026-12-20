@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # to publish the "Latest build" pre-release with the APK
 
 concurrency:
   group: android-${{ github.ref }}
@@ -60,3 +60,14 @@ jobs:
           name: SI-Camera-Android-debug
           path: out/SI-Camera-debug.apk
           if-no-files-found: error
+
+      - name: Publish the APK as the "Latest build" pre-release (direct download link)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: .
+        run: |
+          gh release delete latest-build --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest-build out/SI-Camera.apk \
+            --prerelease --target "${{ github.sha }}" --title "SI Camera latest build (${{ github.ref_name }})" \
+            --notes "Built from ${{ github.sha }}. Tap SI-Camera.apk on your Android phone to download and install."
