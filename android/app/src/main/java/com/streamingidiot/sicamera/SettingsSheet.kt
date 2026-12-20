@@ -1,0 +1,138 @@
+package com.streamingidiot.sicamera
+
+import android.graphics.Typeface
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.camera.video.Recorder
+import com.google.android.material.bottomsheet.BottomSheetDialog
+import java.util.Locale
+
+/** The quality sheet: every row opens a list; "Best" leaves the choice to the app. */
+class SettingsSheet(private val act: MainActivity) {
+    private val dialog = BottomSheetDialog(act)
+    private val dp = act.resources.displayMetrics.density
+    private val list = LinearLayout(act).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(px(18), px(16), px(18), px(28))
+        setBackgroundColor(act.getColor(R.color.ground))
+    }
+
+    fun show() {
+        dialog.setContentView(ScrollView(act).apply { addView(list) })
+        build()
+        dialog.show()
+    }
+
+    private fun px(v: Int) = (v * dp).toInt()
+
+    private fun build() {
+        list.removeAllViews()
+        val cam = act.currentCam() ?: return
+        val a = act.active
+        val c = act.choice
+
+        list.addView(TextView(act).apply {
+            text = "QUALITY"
+            setTextColor(act.getColor(R.color.label)); textSize = 18f; typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.1f
+        })
+        list.addView(TextView(act).apply {
+            text = "BEST THIS PHONE CAN DO"
+            gravity = Gravity.CENTER
+            setTextColor(act.getColor(R.color.navy_text)); textSize = 15f; typeface = Typeface.DEFAULT_BOLD
+            setBackgroundResource(R.drawable.pill_on)
+            setPadding(0, px(12), 0, px(12))
+            setOnClickListener { act.applyChoice(Choice(cameraId = c.cameraId)); build() }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(14); bottomMargin = px(10) })
+
+        if (a != null) {
+            info("Now", "${a.width}×${a.height} · ${a.fps} fps · ${a.hdr.label}")
+            info("Lens", "${cam.badge} (${Math.round(cam.equivMm)} mm equivalent)")
+            info("Bitrate", "${a.bitrate / 1_000_000} Mb/s, about ${String.format(Locale.US, "%.0f", a.megabytesPerMinute * 60 / 1000)} GB per hour")
+            info("Stabilization", if (a.stabilized) "On" else "Off")
+        }
+
+        section("PICTURE")
+        val hdrs = act.hdrOptions(cam)
+        val curHdr = a?.hdr ?: hdrs.firstOrNull() ?: HDR_MODES.last()
+        val qualities = act.qualityOptions(cam, curHdr)
+        pick("Resolution", c.quality?.let { q -> QUALITIES.firstOrNull { it.name == q }?.label } ?: "Best",
+            listOf("Best") + qualities.map { it.label }) { i ->
+            act.applyChoice(c.copy(quality = if (i == 0) null else qualities[i - 1].name))
+        }
+        val rates = act.fpsOptions(cam)
+        pick("Frame rate", c.fps?.let { "$it fps" } ?: "Best (up to 60)", listOf("Best (up to 60)") + rates.map { "$it fps" }) { i ->
+            act.applyChoice(c.copy(fps = if (i == 0) null else rates[i - 1]))
+        }
+        pick("Colour", c.hdr?.let { k -> HDR_MODES.firstOrNull { it.key == k }?.label } ?: "Best", listOf("Best") + hdrs.map { it.label }) { i ->
+            act.applyChoice(c.copy(hdr = if (i == 0) null else hdrs[i - 1].key))
+        }
+        pick("Bitrate", if (c.bitrate == "max") "Maximum" else "High (smaller files)", listOf("Maximum", "High (smaller files)")) { i ->
+            act.applyChoice(c.copy(bitrate = if (i == 0) "max" else "high"))
+        }
+        pick("Stabilization", if (c.stabilization) "On" else "Off (full sensor width)", listOf("On", "Off (full sensor width)")) { i ->
+            act.applyChoice(c.copy(stabilization = i == 0))
+        }
+
+        section("WHAT THIS LENS CAN DO")
+        val caps = act.capabilities(cam)
+        val lines = mutableListOf<String>()
+        val bestQ = hdrs.flatMap { act.qualityOptions(cam, it) }.minByOrNull { QUALITIES.indexOf(it) }
+        bestQ?.let { lines += "Largest recording: ${it.label}" }
+        lines += "Colour: " + hdrs.joinToString(", ") { it.short }
+        act.fpsOptions(cam).maxOrNull()?.let { lines += "Fastest normal frame rate: $it fps" }
+        Recorder.getHighSpeedVideoCapabilities(cam.info)?.let { lines += "Slow motion supported (high-speed recording)" }
+        if (caps.isStabilizationSupported) lines += "Video stabilization"
+        lines.forEach { l ->
+            list.addView(TextView(act).apply {
+                text = l; setTextColor(act.getColor(R.color.text)); textSize = 14f
+                setPadding(0, px(4), 0, px(4))
+            })
+        }
+        list.addView(TextView(act).apply {
+            text = "Videos go to Movies › SI Camera. Best picks the most pixels, then HDR, then the highest frame rate up to 60 that the camera accepts together, at about three times the phone's usual bitrate.\n\nSI Camera by Streaming Idiot"
+            setTextColor(act.getColor(R.color.value)); textSize = 12f
+            setPadding(0, px(16), 0, 0)
+        })
+    }
+
+    private fun section(title: String) {
+        list.addView(TextView(act).apply {
+            text = title
+            setTextColor(act.getColor(R.color.cyan)); textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.12f
+            setPadding(0, px(18), 0, px(6))
+        })
+    }
+
+    private fun row(label: String, value: String, onClick: (() -> Unit)?): View {
+        val r = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, px(10), 0, px(10))
+            onClick?.let { f -> setOnClickListener { f() } }
+        }
+        r.addView(TextView(act).apply { text = label; setTextColor(act.getColor(R.color.label)); textSize = 15f },
+            LinearLayout.LayoutParams(0, -2, 1f))
+        r.addView(TextView(act).apply {
+            text = value + if (onClick != null) "  ›" else ""
+            setTextColor(act.getColor(R.color.value)); textSize = 15f; gravity = Gravity.END
+        }, LinearLayout.LayoutParams(0, -2, 1.4f))
+        list.addView(r)
+        return r
+    }
+
+    private fun info(label: String, value: String) = row(label, value, null)
+
+    private fun pick(label: String, value: String, options: List<String>, onPick: (Int) -> Unit) {
+        row(label, value) {
+            AlertDialog.Builder(act)
+                .setTitle(label)
+                .setItems(options.toTypedArray()) { d, i -> d.dismiss(); onPick(i); build() }
+                .show()
+        }
+    }
+}
