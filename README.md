@@ -14,6 +14,32 @@ Two apps, one look (the Streaming Idiot SI family style):
 | Sound | 24-bit 48 kHz uncompressed PCM, stereo on iOS 18+, or AAC 320 | AAC |
 | Saves to | Photos (moved, not copied), Files, or a USB-C SSD folder | Movies › SI Camera |
 
+## On screen
+
+- **Exposure slider** (vertical, right edge) and **zoom slider** (horizontal, above the lenses) are always there. Double-tap either to reset.
+- **EXP** chooses what the exposure slider drives:
+  - *Auto*: brightness (exposure compensation).
+  - *Native ISO*: the sensor stays at its base ISO, its cleanest, and the slider sets the shutter.
+  - *180° shutter*: the shutter is fixed at 1/(2 × frame rate) for natural motion blur, and the slider sets ISO.
+- **WB**: Auto, Lock, Daylight, Cloudy, Shade, Tungsten, Fluorescent, and on iPhone a custom Kelvin.
+- **GUIDES**: centre mark, rule of thirds, safe areas (93% action, 90% title) and a level that turns green when the horizon is straight. Thin, translucent lines.
+- Live readout of ISO, shutter and (iPhone) colour temperature; minutes left on the storage; audio meter; heat warning.
+
+## Clips: trim and looks
+
+Tap the clips button to open a recent recording.
+
+- **Save trim**: drag the two handles, then save. The original frames are copied, not re-encoded, so there is no quality loss. On Android, and for HEVC on iPhone, the cut starts at the keyframe at or before the start handle.
+- **Looks**: pick one and it plays live on the clip:
+  1. **Crisp**: clear, punchy and colourful.
+  2. **Film**: soft highlight roll-off, gentle warm mids and teal shadows, in the spirit of ARRI's K1S1 look.
+  3. **Polaroid '80s**: faded blacks, dull warm highlights, cool shadows, muted colour with reds that still pop.
+  
+  *Natural* turns Apple Log into clean HDR without a look. Export bakes the look in and keeps HDR: 10-bit HLG HEVC, or ProRes 422 HQ on iPhone for editing. Recording itself always stays clean, so a look is never locked in.
+- The looks are also written as `.cube` files (Files › SI Camera › LUTs on iPhone), for HLG and Apple Log footage, to use in Resolve, Premiere, Final Cut or LumaFusion.
+
+The look maths lives in `ios/SICamera/Looks.swift` and, identically, in the Android shader in `android/.../LookEffect.kt`.
+
 ## How "Best" chooses
 
 Everything left on **Best** is decided in this order:

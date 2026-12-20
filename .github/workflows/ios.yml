@@ -69,20 +69,23 @@ jobs:
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build > build-sim.log 2>&1 || { grep -E "error:" build-sim.log | head -60; tail -30 build-sim.log; exit 1; }
 
       - name: Launch in the Simulator (no camera there, so it shows its no-camera screen)
-        timeout-minutes: 10
+        timeout-minutes: 12
         run: |
+          # perl alarm = a timeout for each step, so a stuck simctl can't hang the job.
+          t() { perl -e 'alarm shift; exec @ARGV' "$@"; }
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][0])")
-          xcrun simctl boot "$UDID"
-          xcrun simctl bootstatus "$UDID" -b
-          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/SICamera.app
-          xcrun simctl privacy "$UDID" grant camera com.streamingidiot.sicamera || true
-          xcrun simctl privacy "$UDID" grant microphone com.streamingidiot.sicamera || true
-          xcrun simctl launch "$UDID" com.streamingidiot.sicamera
-          sleep 8
-          xcrun simctl io "$UDID" screenshot ../out/simulator.png
-          # Still running after 8 s = no crash at start-up.
-          xcrun simctl spawn "$UDID" launchctl list > procs.txt || true
-          grep -i sicamera procs.txt
+          echo "Simulator $UDID"
+          t 240 xcrun simctl boot "$UDID" || true
+          t 300 xcrun simctl bootstatus "$UDID" -b || echo "bootstatus timed out, carrying on"
+          t 120 xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/SICamera.app
+          t 30 xcrun simctl privacy "$UDID" grant camera com.streamingidiot.sicamera || true
+          t 30 xcrun simctl privacy "$UDID" grant microphone com.streamingidiot.sicamera || true
+          t 60 xcrun simctl launch "$UDID" com.streamingidiot.sicamera | tee launch.txt
+          sleep 10
+          t 60 xcrun simctl io "$UDID" screenshot ../out/simulator.png || true
+          # Simulator apps are Mac processes: the launch prints its id, which must still be alive after 10 s.
+          PID=$(grep -oE '[0-9]+$' launch.txt | tail -1)
+          kill -0 "$PID" || { echo "SI Camera is not running: it crashed at start-up"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         if: always()
