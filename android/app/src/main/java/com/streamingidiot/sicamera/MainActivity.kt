@@ -4,8 +4,6 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.pm.PackageManager
-import android.graphics.LinearGradient
-import android.graphics.Shader
 import android.content.Intent
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -31,6 +29,14 @@ import android.provider.MediaStore
 import android.text.SpannableString
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.text.style.StyleSpan
+import android.os.BatteryManager
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.updatePadding
 import android.util.Range
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -164,7 +170,20 @@ class MainActivity : AppCompatActivity() {
         b = ActivityMainBinding.inflate(layoutInflater)
         setContentView(b.root)
         choice = Choice.load(this)
-        drawWordmark()
+        goImmersive()
+        val topPad = b.topPanel.paddingTop
+        val botPad = b.bottomPanel.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(b.root) { _, insets ->
+            // Bars are hidden, so only the camera cutout (and gesture area) needs room.
+            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val gest = insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures())
+            b.topPanel.updatePadding(top = topPad + cut.top, left = b.topPanel.paddingLeft, right = b.topPanel.paddingRight)
+            b.bottomPanel.updatePadding(bottom = botPad + maxOf(cut.bottom, gest.bottom / 2))
+            insets
+        }
+        b.timer.text = "00:00:00"
+        b.guides.text = cell("GUIDES", "SET")
+        b.readout.text = cell("ISO · SHUTTER", "--")
 
         b.record.setOnClickListener { toggleRecording() }
         b.settings.setOnClickListener { if (recording == null) SettingsSheet(this).show() }
@@ -180,6 +199,30 @@ class MainActivity : AppCompatActivity() {
         ui.post(object : Runnable {
             override fun run() { refreshStorage(); ui.postDelayed(this, 10_000) }
         })
+    }
+
+    /** Full screen: hide the status and navigation bars; a swipe from the edge shows them briefly. */
+    private fun goImmersive() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) goImmersive()
+    }
+
+    /** Two-line HUD cell: small grey caption over a bold white value. */
+    private fun cell(caption: String, value: String, valueColor: Int = R.color.label): CharSequence {
+        val t = SpannableString("$caption\n$value")
+        t.setSpan(RelativeSizeSpan(0.72f), 0, caption.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        t.setSpan(ForegroundColorSpan(getColor(R.color.value)), 0, caption.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        t.setSpan(ForegroundColorSpan(getColor(valueColor)), caption.length + 1, t.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        t.setSpan(StyleSpan(android.graphics.Typeface.BOLD), caption.length + 1, t.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return t
     }
 
     override fun onResume() {
@@ -378,13 +421,12 @@ class MainActivity : AppCompatActivity() {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 b.record.setBackgroundResource(R.drawable.record_live)
                 b.record.contentDescription = "Stop recording"
-                b.timer.visibility = View.VISIBLE
+                b.timer.setBackgroundResource(R.drawable.rec_badge_live)
                 setControlsEnabled(false)
             }
             is VideoRecordEvent.Status -> {
                 val s = TimeUnit.NANOSECONDS.toSeconds(ev.recordingStats.recordedDurationNanos)
-                b.timer.text = String.format(Locale.US, "● %02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
-                b.timer.setTextColor(getColor(R.color.live))
+                b.timer.text = String.format(Locale.US, "● REC  %02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
                 val amp = ev.recordingStats.audioStats.audioAmplitude
                 b.audioMeter.progress = (amp * 100).toInt().coerceIn(0, 100)
             }
@@ -393,7 +435,8 @@ class MainActivity : AppCompatActivity() {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 b.record.setBackgroundResource(R.drawable.record_idle)
                 b.record.contentDescription = "Record"
-                b.timer.visibility = View.GONE
+                b.timer.setBackgroundResource(R.drawable.rec_badge)
+                b.timer.text = "00:00:00"
                 b.audioMeter.progress = 0
                 setControlsEnabled(true)
                 if (ev.hasError() && ev.error != VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE) {
@@ -447,22 +490,9 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- HUD
 
-    private fun drawWordmark() {
-        val text = SpannableString("SI  CAMERA")
-        text.setSpan(ForegroundColorSpan(getColor(R.color.label)), 0, 2, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        b.wordmark.text = text
-        b.wordmark.post {
-            val w = b.wordmark.paint.measureText("SI  CAMERA")
-            b.wordmark.paint.shader = LinearGradient(b.wordmark.paint.measureText("SI  "), 0f, w, 0f,
-                getColor(R.color.accent1), getColor(R.color.accent2), Shader.TileMode.CLAMP)
-            b.wordmark.invalidate()
-        }
-    }
-
     fun refreshHud() {
         val a = active ?: return
-        b.summary.text = a.summary + (if (focusLocked) " · AE/AF LOCK" else "")
-        b.rate.text = "${a.bitrate / 1_000_000} Mb/s\n→ MOVIES"
+        b.summary.text = a.summary.replace(" · ", "  ") + "\n${a.bitrate / 1_000_000} Mb/s" + (if (focusLocked) "  LOCK" else "")
         b.lenses.removeAllViews()
         if (cams.size > 1) {
             for (c in cams) {
@@ -489,11 +519,13 @@ class MainActivity : AppCompatActivity() {
         val free = StatFs(Environment.getExternalStorageDirectory().path).availableBytes.toDouble()
         val mins = free / 1_000_000 / a.megabytesPerMinute
         b.minutes.visibility = View.VISIBLE
-        b.minutes.text = when {
-            mins >= 600 -> "10h+ LEFT"
-            mins >= 60 -> String.format(Locale.US, "%dh %02dm LEFT", (mins / 60).toInt(), (mins % 60).toInt())
-            else -> "${mins.toInt()} MIN LEFT"
+        val left = when {
+            mins >= 600 -> "10h+"
+            mins >= 60 -> String.format(Locale.US, "%dh %02dm", (mins / 60).toInt(), (mins % 60).toInt())
+            else -> "${mins.toInt()} min"
         }
+        val batt = (getSystemService(BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        b.minutes.text = if (batt in 0..100) "$left\n▮ $batt%" else left
         b.minutes.setTextColor(getColor(when { mins < 5 -> R.color.error; mins < 20 -> R.color.warn; else -> R.color.value }))
     }
 
@@ -623,16 +655,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshModeChips() {
-        b.expMode.text = "EXP ${expMode.short}"
-        b.wbMode.text = "WB ${wb.short}"
-        b.lookMode.text = "LOOK " + (if (liveLook == Look.NATURAL) "OFF" else liveLook.label.uppercase()) + if (bakeLook && liveLook != Look.NATURAL) " ● REC" else ""
+        b.expMode.text = cell("EXPOSURE", expMode.short)
+        b.wbMode.text = cell("WHITE BAL", wb.short)
+        val lookName = if (liveLook == Look.NATURAL) "OFF" else liveLook.label.uppercase()
+        b.lookMode.text = cell(if (bakeLook && liveLook != Look.NATURAL) "LOOK ● BAKED" else "LOOK", lookName,
+            if (liveLook == Look.NATURAL) R.color.label else R.color.accent1)
         b.exposure.value = expValue
     }
 
     private fun refreshReadout() {
         if (isoNow > 0 && shutterNs > 0) {
             b.readout.visibility = View.VISIBLE
-            b.readout.text = "ISO $isoNow · 1/${Math.round(1e9 / shutterNs)}"
+            b.readout.text = cell("ISO · SHUTTER", "$isoNow  1/${Math.round(1e9 / shutterNs)}")
         }
         b.exposure.label = when (expMode) {
             ExpMode.AUTO -> {

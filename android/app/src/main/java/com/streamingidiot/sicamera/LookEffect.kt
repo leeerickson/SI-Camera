@@ -58,9 +58,8 @@ void main() {
 }
 """
 
-        // Media3 hands HDR frames to effects as linear light on the HLG scale (18% grey at
-        // GREY); it is rescaled so 0.18 = mid grey, given the look, and scaled back. SDR frames
-        // are treated as gamma 2.4 values.
+        // HDR frames arrive as display light; they're turned into scene light with 0.18 = mid
+        // grey, given the look, and turned back. SDR frames are treated as gamma 2.4 values.
         const val FRAGMENT = """#version 300 es
 precision highp float;
 uniform sampler2D uTexSampler;
@@ -113,15 +112,15 @@ vec3 applyLook(vec3 x) {
     x = saturate3(x, 0.90 - 0.30 * hl);
     x += vec3(0.0012);
   } else if (uLook == 3) {   // Polaroid '80s
-    x = contrast(x, 0.82); x = shoulder(x, 0.8, 1.4);
+    x = contrast(x, 0.88); x = shoulder(x, 1.2, 1.6);
     float s = stops(luma(x));
     float hl = clamp((s + 0.5) / 2.5, 0.0, 1.0);
     float sh = clamp((-0.5 - s) / 3.0, 0.0, 1.0);
-    x *= vec3(1.0 + 0.08 * hl - 0.07 * sh, 1.0 + 0.06 * hl + 0.04 * sh, 1.0 - 0.18 * hl + 0.10 * sh);
-    x = saturate3(x, 0.80);
+    x *= vec3(1.0 + 0.06 * hl - 0.04 * sh, 1.0 + 0.035 * hl + 0.02 * sh, 1.0 - 0.10 * hl + 0.06 * sh);
+    x = saturate3(x, 0.85);
     float y = luma(x);
-    x.r += 0.18 * max(0.0, x.r - y);
-    x = x * 0.90 + vec3(0.016);
+    x.r += 0.10 * max(0.0, x.r - y);
+    x = x * 0.95 + vec3(0.008);
   }
   return max(x, vec3(0.0));
 }
@@ -130,8 +129,15 @@ void main() {
   vec4 c = texture(uTexSampler, vTexSamplingCoord);
   vec3 o;
   if (uHdr == 1) {
-    vec3 x = max(c.rgb, vec3(0.0)) * (0.18 / GREY);
-    o = applyLook(x) * GREY / 0.18;
+    // Media3 gives display light (HLG with its 1.2 system gamma applied, 1.0 = peak).
+    // Undo that gamma to get scene light, run the look, then put it back.
+    vec3 d = max(c.rgb, vec3(0.0));
+    float yd = max(luma(d), 1e-6);
+    vec3 scene = d * (pow(yd, 1.0 / 1.2) / yd);
+    vec3 x = scene * (0.18 / GREY);
+    vec3 so = applyLook(x) * GREY / 0.18;
+    float ys = max(luma(so), 1e-6);
+    o = so * pow(ys, 0.2);
   } else {
     vec3 x = pow(clamp(c.rgb, 0.0, 1.0), vec3(2.4));
     o = pow(clamp(applyLook(x), 0.0, 1.0), vec3(1.0 / 2.4));

@@ -5,6 +5,10 @@ package com.streamingidiot.sicamera
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
@@ -94,6 +98,14 @@ class ReviewActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.value)); textSize = 11f; gravity = Gravity.CENTER; setPadding(0, px(8), 0, 0)
         })
         setContentView(root)
+        goImmersive()
+        val pl = root.paddingLeft; val pt = root.paddingTop; val pr = root.paddingRight; val pb = root.paddingBottom
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val gest = insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures())
+            v.setPadding(pl + cut.left, pt + cut.top, pr + cut.right, pb + maxOf(cut.bottom, gest.bottom / 2))
+            insets
+        }
 
         if (look != Look.NATURAL) player.setVideoEffects(listOf(LookEffect(look)))
         player.setMediaItem(MediaItem.fromUri(uri))
@@ -115,6 +127,19 @@ class ReviewActivity : AppCompatActivity() {
                 ui.postDelayed(this, 100)
             }
         })
+    }
+
+    private fun goImmersive() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            hide(WindowInsetsCompat.Type.systemBars())
+            systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) goImmersive()
     }
 
     override fun onDestroy() {
