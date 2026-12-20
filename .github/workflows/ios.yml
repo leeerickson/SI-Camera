@@ -1,0 +1,90 @@
+name: SI Camera (iOS)
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build IPA + Simulator launch
+    runs-on: macos-26
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the newest Xcode
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | grep -v -i beta | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Generate the Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build for iPhone (unsigned IPA)
+        run: |
+          xcodebuild -project SICamera.xcodeproj -scheme SICamera -configuration Release \
+            -sdk iphoneos -destination "generic/platform=iOS" -derivedDataPath build \
+            MARKETING_VERSION="1.0.${{ github.run_number }}" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > build-device.log 2>&1 || { grep -E "error:" build-device.log | head -60; tail -30 build-device.log; exit 1; }
+          grep -E "warning: .*SICamera/" build-device.log | sort -u | head -40 || true
+          mkdir -p Payload ../out
+          cp -R build/Build/Products/Release-iphoneos/SICamera.app Payload/
+          test -f Payload/SICamera.app/SICamera
+          plutil -p Payload/SICamera.app/Info.plist | grep -E "CFBundleDisplayName|CFBundleIdentifier|CFBundleShortVersionString"
+          zip -qry ../out/SI-Camera-unsigned.ipa Payload
+          ls -l ../out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SI-Camera-iOS-unsigned-ipa
+          path: out/SI-Camera-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Build for the Simulator
+        run: |
+          xcodebuild -project SICamera.xcodeproj -scheme SICamera -configuration Debug \
+            -sdk iphonesimulator -destination "generic/platform=iOS Simulator" -derivedDataPath build \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO build > build-sim.log 2>&1 || { grep -E "error:" build-sim.log | head -60; tail -30 build-sim.log; exit 1; }
+
+      - name: Launch in the Simulator (no camera there, so it shows its no-camera screen)
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print([x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x['name'].startswith('iPhone')][0])")
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl privacy "$UDID" grant camera com.streamingidiot.sicamera || true
+          xcrun simctl privacy "$UDID" grant microphone com.streamingidiot.sicamera || true
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/SICamera.app
+          xcrun simctl launch "$UDID" com.streamingidiot.sicamera
+          sleep 8
+          xcrun simctl io "$UDID" screenshot ../out/simulator.png
+          # Still running after 8 s = no crash at start-up.
+          xcrun simctl spawn "$UDID" launchctl list | grep -q sicamera
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-simulator-screenshot
+          path: out/simulator.png
+          if-no-files-found: ignore

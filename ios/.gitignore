@@ -1,0 +1,5 @@
+build/
+spm/
+*.xcodeproj
+Payload/
+SICamera/Info.plist
