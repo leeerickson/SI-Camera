@@ -7,7 +7,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
-import androidx.annotation.OptIn
 import androidx.camera.video.ExperimentalHighSpeedVideo
 import androidx.camera.video.Recorder
 import com.google.android.material.bottomsheet.BottomSheetDialog
