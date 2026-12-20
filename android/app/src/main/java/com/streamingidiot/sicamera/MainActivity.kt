@@ -375,6 +375,15 @@ class MainActivity : AppCompatActivity() {
             try {
                 bindWith(effect)
                 lookEffect = effect
+                // A live look can make CameraX share one stream between preview and video,
+                // which caps the video size (often to 1080p). Quality wins: drop the live look.
+                val got = vc.resolutionInfo?.resolution
+                if (effect != null && got != null && max(got.width, got.height) < q.w * 0.95) {
+                    effect.close(); lookEffect = null
+                    bindWith(null)
+                    lookUnavailable = true
+                    ui.post { toast("Live look is off so you keep full ${if (q.w >= 3840) "4K" else "${q.h}p"}. It's applied when you export from Clips.", long = true) }
+                }
             } catch (e: Exception) {
                 if (effect == null) throw e
                 // The phone can't run the look with this format: keep the quality, drop the live look.
@@ -732,7 +741,7 @@ class MainActivity : AppCompatActivity() {
         if (rebind) bindBest() else lookEffect?.setEffects(listOf(LookEffect(look, skyOn)))
         refreshModeChips()
         refreshHud()
-        if (lookUnavailable && graded) toast("This phone can't show the look live at this quality. It's still applied when you export from Clips.", long = true)
+        if (lookUnavailable && graded) toast("Showing this look live would lower the resolution, so the preview stays clean at full quality. The look is still applied when you export from Clips.", long = true)
     }
 
     private fun showLooks() {
