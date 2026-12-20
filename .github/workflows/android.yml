@@ -41,9 +41,16 @@ jobs:
         env:
           VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: "1.0.${{ github.run_number }}"
+        shell: bash
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug assembleRelease
+          # Maven Central sometimes answers 429 (too many requests) to shared runners: retry.
+          for n in 1 2 3; do
+            ./gradlew --no-daemon assembleDebug assembleRelease 2>&1 | tee gradle.log && break
+            grep -q "status code 429\|Could not resolve" gradle.log || exit 1
+            [ "$n" = 3 ] && exit 1
+            echo "Dependency download refused, retrying in $((n * 30)) s"; sleep $((n * 30))
+          done
           mkdir -p ../out
           cp app/build/outputs/apk/release/app-release.apk ../out/SI-Camera.apk
           cp app/build/outputs/apk/debug/app-debug.apk ../out/SI-Camera-debug.apk
