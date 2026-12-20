@@ -1,7 +1,7 @@
 #import "SIObjC.h"
 
 @implementation SIObjC
-+ (nullable NSString *)tryBlock:(void (NS_NOESCAPE ^)(void))block {
++ (nullable NSString *)catchException:(void (NS_NOESCAPE ^)(void))block {
     @try {
         block();
         return nil;

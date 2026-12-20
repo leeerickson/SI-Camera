@@ -26,7 +26,9 @@ enum VideoCodec: String, CaseIterable, Identifiable, Codable {
     }
     var avType: AVVideoCodecType {
         switch self {
-        case .proResRAW: return .proResRAW
+        case .proResRAW:
+            if #available(iOS 26.0, *) { return .proResRAW }
+            return AVVideoCodecType(rawValue: "aprn")
         case .proRes422HQ: return .proRes422HQ
         case .proRes422: return .proRes422
         case .hevc: return .hevc

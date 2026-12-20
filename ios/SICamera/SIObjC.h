@@ -6,7 +6,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// AVFoundation throws NSInvalidArgumentException for output settings a phone does not
 /// support; this lets the app fall back to defaults instead of crashing.
 @interface SIObjC : NSObject
-+ (nullable NSString *)tryBlock:(void (NS_NOESCAPE ^)(void))block;
++ (nullable NSString *)catchException:(void (NS_NOESCAPE ^)(void))block;
 @end
 
 NS_ASSUME_NONNULL_END

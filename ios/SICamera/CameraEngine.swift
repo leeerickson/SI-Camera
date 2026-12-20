@@ -140,7 +140,7 @@ final class CameraEngine: NSObject, ObservableObject {
               session.canAddInput(input) else { return }
         session.addInput(input)
         // Stereo from the phone's built-in mics where the hardware has it.
-        if input.isMultichannelAudioModeSupported(.stereo) {
+        if #available(iOS 18.0, *), input.isMultichannelAudioModeSupported(.stereo) {
             input.multichannelAudioMode = .stereo
         }
         audioInput = input
@@ -342,12 +342,12 @@ final class CameraEngine: NSObject, ObservableObject {
                 settings[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: bps]
                 bitrate = Double(bps) / 1_000_000
             }
-            var err = SIObjC.tryBlock { self.movieOutput.setOutputSettings(settings, for: conn) }
+            var err = SIObjC.catchException { self.movieOutput.setOutputSettings(settings, for: conn) }
             if err != nil, settings[AVVideoCompressionPropertiesKey] != nil {
                 // Some phones refuse a custom bitrate: keep the codec, use Apple's rate.
                 settings.removeValue(forKey: AVVideoCompressionPropertiesKey)
                 bitrate = 0
-                err = SIObjC.tryBlock { self.movieOutput.setOutputSettings(settings, for: conn) }
+                err = SIObjC.catchException { self.movieOutput.setOutputSettings(settings, for: conn) }
             }
             if let err { post(notice: "Video settings refused (\(err)); using the camera's defaults.") }
 
@@ -370,7 +370,8 @@ final class CameraEngine: NSObject, ObservableObject {
             }
         }
         if let aconn = movieOutput.connection(with: .audio) {
-            let channels = (audioInput?.multichannelAudioMode == .stereo) ? 2 : 1
+            var channels = 1
+            if #available(iOS 18.0, *), audioInput?.multichannelAudioMode == .stereo { channels = 2 }
             let keys = movieOutput.supportedOutputSettingsKeys(for: aconn)
             var settings: [String: Any]
             if c.audio == .pcm24 {
@@ -384,8 +385,8 @@ final class CameraEngine: NSObject, ObservableObject {
                 audioName = "AAC \(channels == 2 ? "320" : "192") kbps \(channels == 2 ? "stereo" : "mono")"
             }
             settings = settings.filter { keys.contains($0.key) }
-            if !settings.isEmpty, let err = SIObjC.tryBlock({ self.movieOutput.setOutputSettings(settings, for: aconn) }) {
-                _ = SIObjC.tryBlock { self.movieOutput.setOutputSettings(nil, for: aconn) }
+            if !settings.isEmpty, let err = SIObjC.catchException({ self.movieOutput.setOutputSettings(settings, for: aconn) }) {
+                _ = SIObjC.catchException { self.movieOutput.setOutputSettings(nil, for: aconn) }
                 audioName = "AAC (phone default)"
                 post(notice: "Audio settings refused (\(err)); using AAC.")
             }
