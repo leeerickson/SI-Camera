@@ -15,17 +15,17 @@ import androidx.media3.effect.GlShaderProgram
 enum class Look(val label: String, val blurb: String) {
     NATURAL("Natural", "Clean, as shot"),
     CRISP("Crisp", "Clear, punchy and colourful"),
-    FILM("Film", "Soft highlight roll-off, filmic colour (ARRI K1S1 spirit)"),
+    FILM("Film", "Buttery contrast, long roll-off, creamy skin (ARRI K1S1 spirit)"),
     POLAROID("Polaroid '80s", "Faded blacks, warm highlights, cool shadows"),
 }
 
 /** Media3 effect that runs a look on every frame, for preview (ExoPlayer) and export (Transformer). */
-class LookEffect(private val look: Look) : GlEffect {
-    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = LookShaderProgram(look, useHdr)
-    override fun isNoOp(inputWidth: Int, inputHeight: Int) = look == Look.NATURAL
+class LookEffect(private val look: Look, private val sky: Boolean = false) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = LookShaderProgram(look, sky, useHdr)
+    override fun isNoOp(inputWidth: Int, inputHeight: Int) = look == Look.NATURAL && !sky
 }
 
-private class LookShaderProgram(private val look: Look, private val hdr: Boolean) :
+private class LookShaderProgram(private val look: Look, private val sky: Boolean, private val hdr: Boolean) :
     BaseGlShaderProgram(/* useHighPrecisionColorComponents= */ hdr, /* texturePoolCapacity= */ 1) {
 
     private val program = GlProgram(VERTEX, FRAGMENT).apply {
@@ -39,6 +39,7 @@ private class LookShaderProgram(private val look: Look, private val hdr: Boolean
         program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
         program.setIntUniform("uLook", look.ordinal)
         program.setIntUniform("uHdr", if (hdr) 1 else 0)
+        program.setIntUniform("uSky", if (sky) 1 else 0)
         program.bindAttributesAndUniforms()
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
@@ -65,6 +66,7 @@ precision highp float;
 uniform sampler2D uTexSampler;
 uniform int uLook;
 uniform int uHdr;
+uniform int uSky;
 in vec2 vTexSamplingCoord;
 out vec4 outColor;
 
@@ -99,18 +101,32 @@ vec3 vibrance(vec3 x, float k) {
   return saturate3(x, 1.0 + k * (1.0 - s));
 }
 
+vec3 skyFilter(vec3 x) {
+  float s = stops(luma(x));
+  float blue = clamp((x.b - max(x.r, x.g * 0.92)) / max(x.b, 1e-6) * 3.0, 0.0, 1.0);
+  float pull = 0.7 * smoothstep(0.5, 3.5, s) + 0.5 * blue * smoothstep(-0.5, 1.5, s);
+  x *= exp2(-pull);
+  float m = blue * smoothstep(-1.0, 1.0, s);
+  x = mix(x, saturate3(x, 1.3), m);
+  return max(x, vec3(0.0));
+}
+
 vec3 applyLook(vec3 x) {
+  if (uSky == 1) x = skyFilter(x);
   if (uLook == 1) {          // Crisp
     x = contrast(x, 1.14); x = vibrance(x, 0.16); x = saturate3(x, 1.03);
   } else if (uLook == 2) {   // Film
-    x = contrast(x, 1.0); x = shoulder(x, 1.5, 2.0);
+    x = contrast(x, 0.96); x = shoulder(x, 1.2, 3.0);
     float s = stops(luma(x));
     float sh = clamp((-1.5 - s) / 3.0, 0.0, 1.0);
     float mid = clamp(1.0 - abs(s) / 3.0, 0.0, 1.0);
-    x *= vec3(1.0 + 0.04 * mid - 0.04 * sh, 1.0 + 0.015 * sh, 1.0 - 0.04 * mid + 0.06 * sh);
-    float hl = clamp((s - 1.0) / 2.5, 0.0, 1.0);
-    x = saturate3(x, 0.90 - 0.30 * hl);
-    x += vec3(0.0012);
+    x *= vec3(1.0 + 0.035 * mid - 0.02 * sh, 1.0 + 0.01 * mid + 0.012 * sh, 1.0 - 0.045 * mid + 0.045 * sh);
+    float skin = max(0.0, min(x.r - x.g, x.g - x.b));
+    x.g += 0.07 * skin;
+    x.r += 0.12 * max(0.0, x.g - max(x.r, x.b));
+    float hl = clamp((s - 1.5) / 3.0, 0.0, 1.0);
+    x = saturate3(x, 1.0 - 0.22 * hl);
+    x += vec3(0.0025);
   } else if (uLook == 3) {   // Polaroid '80s
     x = contrast(x, 0.88); x = shoulder(x, 1.2, 1.6);
     float s = stops(luma(x));

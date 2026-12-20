@@ -44,7 +44,7 @@ enum Look: String, CaseIterable, Identifiable {
         switch self {
         case .natural: return "Clean, as shot"
         case .crisp: return "Clear, punchy and colourful"
-        case .film: return "Soft highlight roll-off and filmic colour, in the spirit of ARRI's K1S1 look"
+        case .film: return "Soft, buttery contrast, long highlight roll-off and creamy skin, in the spirit of ARRI's K1S1 look"
         case .polaroid: return "Faded blacks, warm highlights and cool shadows of 1980s instant film"
         }
     }
@@ -61,17 +61,23 @@ enum Look: String, CaseIterable, Identifiable {
             x = vibrance(x, 0.16)
             x = saturate(x, 1.03)
         case .film:
-            x = contrast(x, 1.0)
-            x = shoulder(x, knee: 1.5, range: 2.0)
+            // Gentle contrast and a long, early shoulder: the "buttery" ARRI roll-off.
+            x = contrast(x, 0.96)
+            x = shoulder(x, knee: 1.2, range: 3.0)
             let s = stops(luma(x))
             // Warm mids, slightly teal deep shadows.
             let shadow = clamp01((-1.5 - s) / 3.0)
             let mid = clamp01(1 - abs(s) / 3.0)
-            x *= SIMD3(1 + 0.04 * mid - 0.04 * shadow, 1 + 0.015 * shadow, 1 - 0.04 * mid + 0.06 * shadow)
-            // Highlights lose saturation the way film does.
-            let hl = clamp01((s - 1.0) / 2.5)
-            x = saturate(x, 0.90 - 0.30 * hl)
-            x += SIMD3(repeating: 0.0012)   // gentle toe
+            x *= SIMD3(1 + 0.035 * mid - 0.02 * shadow, 1 + 0.01 * mid + 0.012 * shadow, 1 - 0.045 * mid + 0.045 * shadow)
+            // Warm tones (red > green > blue) lean golden, so skin reads creamy, not pink.
+            let skin = max(0, min(x.x - x.y, x.y - x.z))
+            x.y += 0.07 * skin
+            // Greens lean olive.
+            x.x += 0.12 * max(0, x.y - max(x.x, x.z))
+            // Only the brightest highlights lose a little colour.
+            let hl = clamp01((s - 1.5) / 3.0)
+            x = saturate(x, 1.0 - 0.22 * hl)
+            x += SIMD3(repeating: 0.0025)   // soft toe
         case .polaroid:
             x = contrast(x, 0.88)
             x = shoulder(x, knee: 1.2, range: 1.6)
@@ -90,25 +96,25 @@ enum Look: String, CaseIterable, Identifiable {
     // MARK: Encoded values in and out
 
     /// Maps one encoded RGB value (0-1) of a clip to the encoded output value.
-    func map(_ e: SIMD3<Double>, from src: SourceEncoding, hdrOut: Bool) -> SIMD3<Double> {
+    func map(_ e: SIMD3<Double>, from src: SourceEncoding, hdrOut: Bool, sky: Bool = false) -> SIMD3<Double> {
         let lin: SIMD3<Double>
         switch src {
         case .hlg: lin = e.map(hlgToLinear) * (0.18 / hlgGrey)
         case .appleLog: lin = e.map(appleLogToLinear)
         case .sdr: lin = e.map { pow(max($0, 0), 2.4) }
         }
-        let out = apply(lin)
+        let out = apply(sky ? skyFilter(lin) : lin)
         if hdrOut { return out.map { linearToHLG($0 * hlgGrey / 0.18) } }
         return out.map { pow(min(max($0, 0), 1), 1 / 2.4) }
     }
 
     /// RGBA float cube data for CIColorCube.
-    func cubeData(size n: Int = 33, from src: SourceEncoding, hdrOut: Bool) -> Data {
+    func cubeData(size n: Int = 33, from src: SourceEncoding, hdrOut: Bool, sky: Bool = false) -> Data {
         var floats = [Float](repeating: 0, count: n * n * n * 4)
         var i = 0
         for b in 0..<n { for g in 0..<n { for r in 0..<n {
             let e = SIMD3(Double(r), Double(g), Double(b)) / Double(n - 1)
-            let o = map(e, from: src, hdrOut: hdrOut)
+            let o = map(e, from: src, hdrOut: hdrOut, sky: sky)
             floats[i] = Float(o.x); floats[i + 1] = Float(o.y); floats[i + 2] = Float(o.z); floats[i + 3] = 1
             i += 4
         } } }
@@ -132,12 +138,29 @@ enum Look: String, CaseIterable, Identifiable {
         for look in Look.allCases where look != .natural {
             for src in [SourceEncoding.hlg, .appleLog] {
                 let url = dir.appendingPathComponent("SI \(look.name.replacingOccurrences(of: "'", with: "")) - \(src.label) to HLG.cube")
-                if !FileManager.default.fileExists(atPath: url.path) {
-                    try? look.cubeFile(from: src).write(to: url, atomically: true, encoding: .utf8)
-                }
+                // Rewritten each launch so files always match the current looks.
+                try? look.cubeFile(from: src).write(to: url, atomically: true, encoding: .utf8)
             }
         }
     }
+}
+
+/// Sky filter, used with any look: pulls bright highlights down up to about a stop and a
+/// half (most on bright blue), then deepens the blue, like a soft grad plus a polariser.
+/// It works on colour and brightness, not position, so it follows the sky in any framing.
+func skyFilter(_ c: SIMD3<Double>) -> SIMD3<Double> {
+    var x = c
+    let s = stops(luma(x))
+    let blue = clamp01((x.z - max(x.x, x.y * 0.92)) / max(x.z, 1e-6) * 3)
+    let pull = 0.7 * smooth(0.5, 3.5, s) + 0.5 * blue * smooth(-0.5, 1.5, s)
+    x *= pow(2, -pull)
+    let m = blue * smooth(-1.0, 1.0, s)
+    x = x * (1 - m) + saturate(x, 1.3) * m
+    return simd_max(x, SIMD3(repeating: 0))
+}
+
+private func smooth(_ a: Double, _ b: Double, _ v: Double) -> Double {
+    let t = clamp01((v - a) / (b - a)); return t * t * (3 - 2 * t)
 }
 
 // MARK: Transfer functions (BT.2100 HLG, Apple Log white paper)
@@ -209,16 +232,17 @@ private extension SIMD3 where Scalar == Double {
 struct LookRenderer {
     let look: Look
     let source: SourceEncoding
+    var sky: Bool = false
     /// No colour management: the cube maps the clip's encoded values straight to HLG values.
     static let context = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull(),
                                              .workingFormat: CIFormat.RGBAh])
     var hdrOut: Bool { source != .sdr }
 
-    var isIdentity: Bool { look == .natural && source != .appleLog }
+    var isIdentity: Bool { look == .natural && !sky && source != .appleLog }
 
     func videoComposition(for asset: AVAsset) async throws -> AVVideoComposition? {
         guard !isIdentity else { return nil }
-        let cube = look.cubeData(from: source, hdrOut: hdrOut)
+        let cube = look.cubeData(from: source, hdrOut: hdrOut, sky: sky)
         let comp = try await AVVideoComposition.videoComposition(with: asset) { request in
             let f = CIFilter(name: "CIColorCube")!
             f.setValue(33, forKey: "inputCubeDimension")

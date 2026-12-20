@@ -39,6 +39,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.updatePadding
 import android.util.Range
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.OrientationEventListener
 import android.view.Surface
@@ -104,6 +106,7 @@ class MainActivity : AppCompatActivity() {
 
     // Live look on the viewfinder (and optionally baked into the recording).
     private var liveLook = Look.NATURAL
+    private var sky = false
     private var bakeLook = false
     private var lookEffect: Media3Effect? = null
     private var lookUnavailable = false
@@ -182,10 +185,9 @@ class MainActivity : AppCompatActivity() {
             insets
         }
         b.timer.text = "00:00:00"
-        b.guides.text = cell("GUIDES", "SET")
-        b.readout.text = cell("ISO · SHUTTER", "--")
+        b.readout.text = cell("ISO  SHUT", "--")
 
-        b.record.setOnClickListener { toggleRecording() }
+        b.record.setOnClickListener { it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); toggleRecording() }
         b.settings.setOnClickListener { if (recording == null) SettingsSheet(this).show() }
         b.summary.setOnClickListener { if (recording == null) SettingsSheet(this).show() }
         setupFocusGestures()
@@ -200,6 +202,18 @@ class MainActivity : AppCompatActivity() {
             override fun run() { refreshStorage(); ui.postDelayed(this, 10_000) }
         })
     }
+
+    /** Either volume key starts and stops recording, like a camera's shutter button. */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_CAMERA) {
+            if (event.repeatCount == 0) { b.record.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); toggleRecording() }
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_CAMERA) true
+        else super.onKeyUp(keyCode, event)
 
     /** Full screen: hide the status and navigation bars; a swipe from the edge shows them briefly. */
     private fun goImmersive() {
@@ -582,6 +596,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.edit().putBoolean(key, on).apply()
                 when (key) { "ovCenter" -> b.overlay.center = on; "ovThirds" -> b.overlay.thirds = on; "ovSafe" -> b.overlay.safe = on; else -> b.overlay.level = on }
                 b.overlay.invalidate()
+                refreshModeChips()
                 true
             }
             m.show()
@@ -589,7 +604,14 @@ class MainActivity : AppCompatActivity() {
         b.clips.setOnClickListener { showClips() }
         liveLook = runCatching { Look.valueOf(prefs.getString("look", "NATURAL")!!) }.getOrDefault(Look.NATURAL)
         bakeLook = prefs.getBoolean("bakeLook", false)
+        sky = prefs.getBoolean("sky", false)
         b.lookMode.setOnClickListener { if (recording == null) showLooks() }
+        b.sky.setOnClickListener {
+            if (recording != null) return@setOnClickListener
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            setSky(!sky)
+        }
+        b.readout.setOnClickListener { b.expMode.performClick() }
         refreshModeChips()
     }
 
@@ -660,13 +682,16 @@ class MainActivity : AppCompatActivity() {
         val lookName = if (liveLook == Look.NATURAL) "OFF" else liveLook.label.uppercase()
         b.lookMode.text = cell(if (bakeLook && liveLook != Look.NATURAL) "LOOK ● BAKED" else "LOOK", lookName,
             if (liveLook == Look.NATURAL) R.color.label else R.color.accent1)
+        b.sky.text = cell("SKY", if (sky) "ON" else "OFF", if (sky) R.color.accent1 else R.color.label)
+        val guides = listOf(b.overlay.center, b.overlay.thirds, b.overlay.safe, b.overlay.level).count { it }
+        b.guides.text = cell("GUIDES", if (guides == 0) "OFF" else "$guides ON")
         b.exposure.value = expValue
     }
 
     private fun refreshReadout() {
         if (isoNow > 0 && shutterNs > 0) {
             b.readout.visibility = View.VISIBLE
-            b.readout.text = cell("ISO · SHUTTER", "$isoNow  1/${Math.round(1e9 / shutterNs)}")
+            b.readout.text = cell("ISO  SHUT", "$isoNow 1/${Math.round(1e9 / shutterNs)}")
         }
         b.exposure.label = when (expMode) {
             ExpMode.AUTO -> {
@@ -681,22 +706,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val graded get() = liveLook != Look.NATURAL || sky
+
     private fun makeLookEffect(): Media3Effect? {
-        if (liveLook == Look.NATURAL) return null
+        if (!graded) return null
         val targets = if (bakeLook) CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE else CameraEffect.PREVIEW
         return Media3Effect(this, targets, ContextCompat.getMainExecutor(this)) { t ->
             toast("Live look stopped: ${t.message}")
-        }.also { it.setEffects(listOf(LookEffect(liveLook))) }
+        }.also { it.setEffects(listOf(LookEffect(liveLook, sky))) }
     }
 
-    private fun setLook(look: Look, bake: Boolean) {
-        val rebind = bake != bakeLook || (look == Look.NATURAL) != (liveLook == Look.NATURAL) || lookEffect == null
-        liveLook = look; bakeLook = bake
-        prefs.edit().putString("look", look.name).putBoolean("bakeLook", bake).apply()
-        if (rebind) bindBest() else lookEffect?.setEffects(listOf(LookEffect(look)))
+    private fun setSky(on: Boolean) = setGrade(liveLook, bakeLook, on)
+    private fun setLook(look: Look, bake: Boolean) = setGrade(look, bake, sky)
+
+    private fun setGrade(look: Look, bake: Boolean, skyOn: Boolean) {
+        val wasGraded = graded
+        val bakeChanged = bake != bakeLook
+        liveLook = look; bakeLook = bake; sky = skyOn
+        val rebind = bakeChanged || wasGraded != graded || (graded && lookEffect == null)
+        prefs.edit().putString("look", look.name).putBoolean("bakeLook", bake).putBoolean("sky", skyOn).apply()
+        if (rebind) bindBest() else lookEffect?.setEffects(listOf(LookEffect(look, skyOn)))
         refreshModeChips()
         refreshHud()
-        if (lookUnavailable && look != Look.NATURAL) toast("This phone can't show the look live at this quality. It's still applied when you export from Clips.", long = true)
+        if (lookUnavailable && graded) toast("This phone can't show the look live at this quality. It's still applied when you export from Clips.", long = true)
     }
 
     private fun showLooks() {
@@ -716,7 +748,7 @@ class MainActivity : AppCompatActivity() {
         val fmt = SimpleDateFormat("d MMM HH:mm", Locale.getDefault())
         AlertDialog.Builder(this).setTitle("Clips")
             .setItems(clips.map { "${it.third}\n${fmt.format(Date(it.second))}" }.toTypedArray()) { _, i ->
-                startActivity(Intent(this, ReviewActivity::class.java).setData(clips[i].first).putExtra("look", liveLook.name))
+                startActivity(Intent(this, ReviewActivity::class.java).setData(clips[i].first).putExtra("look", liveLook.name).putExtra("sky", sky))
             }.show()
     }
 

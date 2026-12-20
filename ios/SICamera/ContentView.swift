@@ -14,6 +14,7 @@ struct ContentView: View {
     @AppStorage("ovThirds") private var ovThirds = true
     @AppStorage("ovLevel") private var ovLevel = true
     @AppStorage("look") private var lookName = Look.natural.rawValue
+    @AppStorage("sky") private var sky = false
 
     var body: some View {
         ZStack {
@@ -159,8 +160,9 @@ struct ContentView: View {
                 Picker("Look for review and export", selection: $lookName) {
                     ForEach(Look.allCases) { Text("\($0.name): \($0.blurb)").tag($0.rawValue) }
                 }
+                Toggle("Sky filter: tames bright skies", isOn: $sky)
             } label: {
-                Chip(text: "LOOK " + (lookName == Look.natural.rawValue ? "OFF" : (Look(rawValue: lookName)?.name.uppercased() ?? "")), color: SI.gold)
+                Chip(text: "LOOK " + (lookName == Look.natural.rawValue ? "OFF" : (Look(rawValue: lookName)?.name.uppercased() ?? "")) + (sky ? " +SKY" : ""), color: SI.gold)
             }
             Menu {
                 Toggle("Centre mark", isOn: $ovCenter)

@@ -15,6 +15,7 @@ struct ReviewView: View {
     @State private var start: Double = 0
     @State private var end: Double = 0
     @State private var look: Look = .natural
+    @State private var sky = false
     @State private var source: SourceEncoding = .sdr
     @State private var isProRes = false
     @State private var busy: String?
@@ -85,6 +86,8 @@ struct ReviewView: View {
         }
     }
 
+    private var gradeName: String { sky ? (look == .natural ? "Sky" : "\(look.name) + Sky") : "\(look.name) look" }
+
     private var lookPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("LOOK  ·  \(source.label) clip").font(SI.title(12)).foregroundStyle(SI.cyan)
@@ -111,6 +114,26 @@ struct ReviewView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    // Sky filter: adds to any look.
+                    Button {
+                        sky.toggle()
+                        Task { await applyLookToPlayer() }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(sky ? "Sky ✓" : "Sky").font(SI.title(14)).foregroundStyle(sky ? SI.navyText : .white)
+                            Text("Tames bright skies, deeper blue. Adds to any look").font(.system(size: 11))
+                                .foregroundStyle(sky ? SI.navyText.opacity(0.8) : SI.value)
+                                .lineLimit(2).multilineTextAlignment(.leading)
+                        }
+                        .frame(width: 150, height: 58, alignment: .topLeading)
+                        .padding(10)
+                        .background {
+                            if sky { RoundedRectangle(cornerRadius: 12).fill(SI.action) }
+                            else { RoundedRectangle(cornerRadius: 12).fill(SI.control) }
+                        }
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(sky ? .clear : SI.bezel))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             if source == .appleLog {
@@ -136,7 +159,7 @@ struct ReviewView: View {
                 Button("10-bit HDR HEVC (smaller)") { Task { await exportLook(proRes: false) } }
                 Button("ProRes 422 HQ (largest, for editing)") { Task { await exportLook(proRes: true) } }
             } label: {
-                Text(look == .natural && source != .appleLog ? "EXPORT A COPY" : "EXPORT WITH \(look.name.uppercased()) LOOK")
+                Text(look == .natural && !sky && source != .appleLog ? "EXPORT A COPY" : "EXPORT WITH \(gradeName.uppercased())")
                     .font(SI.title(15)).foregroundStyle(.white)
                     .frame(maxWidth: .infinity).padding(.vertical, 13)
                     .background(SI.control, in: Capsule())
@@ -163,6 +186,7 @@ struct ReviewView: View {
             }
         }
         look = Look(rawValue: UserDefaults.standard.string(forKey: "look") ?? "") ?? .natural
+        sky = UserDefaults.standard.bool(forKey: "sky")
         duration = dur; start = 0; end = dur
         asset = a
         player.replaceCurrentItem(with: AVPlayerItem(asset: a))
@@ -200,7 +224,7 @@ struct ReviewView: View {
 
     private func applyLookToPlayer() async {
         guard let asset, let item = player.currentItem else { return }
-        item.videoComposition = try? await LookRenderer(look: look, source: source).videoComposition(for: asset)
+        item.videoComposition = try? await LookRenderer(look: look, source: source, sky: sky).videoComposition(for: asset)
     }
 
     // MARK: Saving
@@ -222,12 +246,12 @@ struct ReviewView: View {
 
     private func exportLook(proRes: Bool) async {
         guard let asset else { return }
-        let comp = try? await LookRenderer(look: look, source: source).videoComposition(for: asset)
+        let comp = try? await LookRenderer(look: look, source: source, sky: sky).videoComposition(for: asset)
         var preset = proRes ? AVAssetExportPresetAppleProRes422LPCM : AVAssetExportPresetHEVCHighestQuality
         let ok = await AVAssetExportSession.compatibility(ofExportPreset: preset, with: asset, outputFileType: .mov)
         if !ok { preset = AVAssetExportPresetHEVCHighestQuality }
-        await export(asset: asset, preset: preset, composition: comp, suffix: look.rawValue,
-                     title: "Exporting \(look.name)…", summary: "\(look.name.uppercased()) · \(proRes ? "PRORES HQ" : "HEVC 10-BIT")")
+        await export(asset: asset, preset: preset, composition: comp, suffix: look.rawValue + (sky ? "-sky" : ""),
+                     title: "Exporting \(gradeName)…", summary: "\(gradeName.uppercased()) · \(proRes ? "PRORES HQ" : "HEVC 10-BIT")")
     }
 
     private func export(asset: AVAsset, preset: String, composition: AVVideoComposition?, suffix: String, title: String, summary: String) async {

@@ -44,6 +44,7 @@ class ReviewActivity : AppCompatActivity() {
     private lateinit var status: TextView
     private lateinit var lookRow: LinearLayout
     private var look = Look.NATURAL
+    private var sky = false
     private var durationMs = 0L
     private val ui = Handler(Looper.getMainLooper())
     private var busy = false
@@ -53,6 +54,7 @@ class ReviewActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         uri = intent.data ?: run { finish(); return }
         look = runCatching { Look.valueOf(intent.getStringExtra("look") ?: "NATURAL") }.getOrDefault(Look.NATURAL)
+        sky = intent.getBooleanExtra("sky", false)
         player = ExoPlayer.Builder(this).build()
 
         val root = LinearLayout(this).apply {
@@ -107,7 +109,7 @@ class ReviewActivity : AppCompatActivity() {
             insets
         }
 
-        if (look != Look.NATURAL) player.setVideoEffects(listOf(LookEffect(look)))
+        applyPreviewLook()
         player.setMediaItem(MediaItem.fromUri(uri))
         player.repeatMode = Player.REPEAT_MODE_ONE
         player.addListener(object : Player.Listener {
@@ -168,7 +170,7 @@ class ReviewActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 setBackgroundResource(if (on) R.drawable.card_on else R.drawable.card_off)
                 setPadding(px(10), px(8), px(10), px(8))
-                setOnClickListener { look = l; player.setVideoEffects(if (l == Look.NATURAL) emptyList() else listOf(LookEffect(l))); drawLooks() }
+                setOnClickListener { look = l; applyPreviewLook(); drawLooks() }
             }
             card.addView(TextView(this).apply {
                 text = l.label; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
@@ -180,6 +182,29 @@ class ReviewActivity : AppCompatActivity() {
             })
             lookRow.addView(card, LinearLayout.LayoutParams(px(160), px(70)).apply { marginEnd = px(8) })
         }
+        // Sky filter: works with any look.
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(if (sky) R.drawable.card_on else R.drawable.card_off)
+            setPadding(px(10), px(8), px(10), px(8))
+            setOnClickListener { sky = !sky; applyPreviewLook(); drawLooks() }
+        }
+        card.addView(TextView(this).apply {
+            text = if (sky) "Sky ✓" else "Sky"; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(getColor(if (sky) R.color.navy_text else R.color.label))
+        })
+        card.addView(TextView(this).apply {
+            text = "Tames bright skies, deeper blue. Adds to any look"; textSize = 11f; maxLines = 2
+            setTextColor(if (sky) 0xCC14183C.toInt() else getColor(R.color.value))
+        })
+        lookRow.addView(card, LinearLayout.LayoutParams(px(160), px(70)).apply { marginEnd = px(8) })
+    }
+
+    private val graded get() = look != Look.NATURAL || sky
+    private val gradeName get() = look.label + if (sky) " + Sky" else ""
+
+    private fun applyPreviewLook() {
+        player.setVideoEffects(if (graded) listOf(LookEffect(look, sky)) else emptyList())
     }
 
     private fun progressDialog(title: String): Pair<AlertDialog, TextView> {
@@ -204,14 +229,14 @@ class ReviewActivity : AppCompatActivity() {
 
     private fun exportLook() {
         busy = true
-        val (d, tv) = progressDialog("Exporting ${look.label}…")
+        val (d, tv) = progressDialog("Exporting $gradeName…")
         val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(
             MediaItem.ClippingConfiguration.Builder()
                 .setStartPositionMs(range.values[0].toLong())
                 .setEndPositionMs(range.values[1].toLong())
                 .build()
         ).build()
-        val effects = if (look == Look.NATURAL) Effects.EMPTY else Effects(emptyList(), listOf(LookEffect(look)))
+        val effects = if (!graded) Effects.EMPTY else Effects(emptyList(), listOf(LookEffect(look, sky)))
         val edited = EditedMediaItem.Builder(item).setEffects(effects).build()
         val out = File(cacheDir, "export.mp4").also { it.delete() }
         val transformer = Transformer.Builder(this)
@@ -224,8 +249,8 @@ class ReviewActivity : AppCompatActivity() {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     d.dismiss(); busy = false
-                    runCatching { Trimmer.importFile(this@ReviewActivity, out, look.name.lowercase()) }
-                        .onSuccess { u -> Clips.add(this@ReviewActivity, u, look.label.uppercase()); status.text = "Saved to Movies › SI Camera" }
+                    runCatching { Trimmer.importFile(this@ReviewActivity, out, look.name.lowercase() + if (sky) "-sky" else "") }
+                        .onSuccess { u -> Clips.add(this@ReviewActivity, u, gradeName.uppercase()); status.text = "Saved to Movies › SI Camera" }
                         .onFailure { status.text = "Couldn't save: ${it.message}" }
                 }
                 override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
