@@ -79,16 +79,17 @@ enum Look: String, CaseIterable, Identifiable {
             x = saturate(x, 1.0 - 0.22 * hl)
             x += SIMD3(repeating: 0.0025)   // soft toe
         case .polaroid:
-            x = contrast(x, 0.88)
-            x = shoulder(x, knee: 1.2, range: 1.6)
+            x = contrast(x, 0.85)
+            x = shoulder(x, knee: 1.0, range: 1.6)
             let s = stops(luma(x))
             let hl = clamp01((s + 0.5) / 2.5)
             let sh = clamp01((-0.5 - s) / 3.0)
-            x *= SIMD3(1 + 0.06 * hl - 0.04 * sh, 1 + 0.035 * hl + 0.02 * sh, 1 - 0.10 * hl + 0.06 * sh)
-            x = saturate(x, 0.85)
+            // Creamy yellow highlights, teal shadows.
+            x *= SIMD3(1 + 0.10 * hl - 0.06 * sh, 1 + 0.08 * hl + 0.03 * sh, 1 - 0.18 * hl + 0.08 * sh)
+            x = saturate(x, 0.72)
             let y = luma(x)
-            x.x += 0.10 * max(0, x.x - y)   // reds still pop
-            x = x * 0.95 + SIMD3(repeating: 0.008)   // softly faded blacks
+            x.x += 0.12 * max(0, x.x - y)   // reds still pop
+            x = x * 0.9 + SIMD3(repeating: 0.016)   // faded print blacks
         }
         return simd_max(x, SIMD3(repeating: 0))
     }

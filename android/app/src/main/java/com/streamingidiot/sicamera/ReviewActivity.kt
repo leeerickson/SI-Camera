@@ -22,6 +22,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.Effects
@@ -259,7 +260,11 @@ class ReviewActivity : AppCompatActivity() {
                 }
             })
             .build()
-        transformer.start(edited, out.absolutePath)
+        // Keep the clip HDR (10-bit HLG BT.2020): never tone-map down to SDR.
+        val composition = Composition.Builder(EditedMediaItemSequence.Builder(edited).build())
+            .setHdrMode(Composition.HDR_MODE_KEEP_HDR)
+            .build()
+        transformer.start(composition, out.absolutePath)
         val holder = ProgressHolder()
         ui.post(object : Runnable {
             override fun run() {

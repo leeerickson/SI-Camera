@@ -680,8 +680,11 @@ class MainActivity : AppCompatActivity() {
         b.expMode.text = cell("EXPOSURE", expMode.short)
         b.wbMode.text = cell("WHITE BAL", wb.short)
         val lookName = if (liveLook == Look.NATURAL) "OFF" else liveLook.label.uppercase()
-        b.lookMode.text = cell(if (bakeLook && liveLook != Look.NATURAL) "LOOK ● BAKED" else "LOOK", lookName,
-            if (liveLook == Look.NATURAL) R.color.label else R.color.accent1)
+        b.lookMode.text = when {
+            lookUnavailable && graded -> cell("LOOK ⚠ NOT LIVE", lookName, R.color.warn)
+            bakeLook && liveLook != Look.NATURAL -> cell("LOOK ● BAKED", lookName, R.color.accent1)
+            else -> cell("LOOK", lookName, if (liveLook == Look.NATURAL) R.color.label else R.color.accent1)
+        }
         b.sky.text = cell("SKY", if (sky) "ON" else "OFF", if (sky) R.color.accent1 else R.color.label)
         val guides = listOf(b.overlay.center, b.overlay.thirds, b.overlay.safe, b.overlay.level).count { it }
         b.guides.text = cell("GUIDES", if (guides == 0) "OFF" else "$guides ON")
@@ -712,7 +715,8 @@ class MainActivity : AppCompatActivity() {
         if (!graded) return null
         val targets = if (bakeLook) CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE else CameraEffect.PREVIEW
         return Media3Effect(this, targets, ContextCompat.getMainExecutor(this)) { t ->
-            toast("Live look stopped: ${t.message}")
+            lookUnavailable = true; refreshModeChips()
+            toast("Live look stopped: ${t.message}", long = true)
         }.also { it.setEffects(listOf(LookEffect(liveLook, sky))) }
     }
 

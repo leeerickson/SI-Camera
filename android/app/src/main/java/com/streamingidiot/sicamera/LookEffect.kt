@@ -16,7 +16,7 @@ enum class Look(val label: String, val blurb: String) {
     NATURAL("Natural", "Clean, as shot"),
     CRISP("Crisp", "Clear, punchy and colourful"),
     FILM("Film", "Buttery contrast, long roll-off, creamy skin (ARRI K1S1 spirit)"),
-    POLAROID("Polaroid '80s", "Faded blacks, warm highlights, cool shadows"),
+    POLAROID("Polaroid '80s", "Faded print: soft, muted, creamy highlights, teal shadows"),
 }
 
 /** Media3 effect that runs a look on every frame, for preview (ExoPlayer) and export (Transformer). */
@@ -128,15 +128,15 @@ vec3 applyLook(vec3 x) {
     x = saturate3(x, 1.0 - 0.22 * hl);
     x += vec3(0.0025);
   } else if (uLook == 3) {   // Polaroid '80s
-    x = contrast(x, 0.88); x = shoulder(x, 1.2, 1.6);
+    x = contrast(x, 0.85); x = shoulder(x, 1.0, 1.6);
     float s = stops(luma(x));
     float hl = clamp((s + 0.5) / 2.5, 0.0, 1.0);
     float sh = clamp((-0.5 - s) / 3.0, 0.0, 1.0);
-    x *= vec3(1.0 + 0.06 * hl - 0.04 * sh, 1.0 + 0.035 * hl + 0.02 * sh, 1.0 - 0.10 * hl + 0.06 * sh);
-    x = saturate3(x, 0.85);
+    x *= vec3(1.0 + 0.10 * hl - 0.06 * sh, 1.0 + 0.08 * hl + 0.03 * sh, 1.0 - 0.18 * hl + 0.08 * sh);
+    x = saturate3(x, 0.72);
     float y = luma(x);
-    x.r += 0.10 * max(0.0, x.r - y);
-    x = x * 0.95 + vec3(0.008);
+    x.r += 0.12 * max(0.0, x.r - y);
+    x = x * 0.9 + vec3(0.016);
   }
   return max(x, vec3(0.0));
 }
