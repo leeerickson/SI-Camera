@@ -140,6 +140,13 @@
             android:text="WB AUTO" />
 
         <TextView
+            android:id="@+id/lookMode"
+            style="@style/HudChip"
+            android:layout_marginStart="6dp"
+            android:text="LOOK OFF"
+            android:textColor="@color/gold" />
+
+        <TextView
             android:id="@+id/guides"
             style="@style/HudChip"
             android:layout_marginStart="6dp"

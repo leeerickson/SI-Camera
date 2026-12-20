@@ -48,6 +48,7 @@ class ReviewActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         uri = intent.data ?: run { finish(); return }
+        look = runCatching { Look.valueOf(intent.getStringExtra("look") ?: "NATURAL") }.getOrDefault(Look.NATURAL)
         player = ExoPlayer.Builder(this).build()
 
         val root = LinearLayout(this).apply {
@@ -94,6 +95,7 @@ class ReviewActivity : AppCompatActivity() {
         })
         setContentView(root)
 
+        if (look != Look.NATURAL) player.setVideoEffects(listOf(LookEffect(look)))
         player.setMediaItem(MediaItem.fromUri(uri))
         player.repeatMode = Player.REPEAT_MODE_ONE
         player.addListener(object : Player.Listener {

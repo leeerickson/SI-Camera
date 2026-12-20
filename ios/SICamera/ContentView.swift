@@ -13,6 +13,7 @@ struct ContentView: View {
     @AppStorage("ovSafe") private var ovSafe = false
     @AppStorage("ovThirds") private var ovThirds = true
     @AppStorage("ovLevel") private var ovLevel = true
+    @AppStorage("look") private var lookName = Look.natural.rawValue
 
     var body: some View {
         ZStack {
@@ -154,6 +155,13 @@ struct ContentView: View {
                     }
                 }
             } label: { Chip(text: "WB \(wbShort)", color: SI.label) }
+            Menu {
+                Picker("Look for review and export", selection: $lookName) {
+                    ForEach(Look.allCases) { Text("\($0.name): \($0.blurb)").tag($0.rawValue) }
+                }
+            } label: {
+                Chip(text: "LOOK " + (lookName == Look.natural.rawValue ? "OFF" : (Look(rawValue: lookName)?.name.uppercased() ?? "")), color: SI.gold)
+            }
             Menu {
                 Toggle("Centre mark", isOn: $ovCenter)
                 Toggle("Rule of thirds", isOn: $ovThirds)

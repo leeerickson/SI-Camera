@@ -45,6 +45,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraEffect
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.media3.effect.Media3Effect
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -92,6 +95,12 @@ class MainActivity : AppCompatActivity() {
     var choice = Choice(); private set
     var active: Active? = null; private set
     private var focusLocked = false
+
+    // Live look on the viewfinder (and optionally baked into the recording).
+    private var liveLook = Look.NATURAL
+    private var bakeLook = false
+    private var lookEffect: Media3Effect? = null
+    private var lookUnavailable = false
 
     // Live controls: exposure mode + slider, white balance, guides, level.
     enum class ExpMode(val label: String, val short: String) {
@@ -296,9 +305,26 @@ class MainActivity : AppCompatActivity() {
             }
         })
         val preview = previewBuilder.build().also { it.surfaceProvider = b.preview.surfaceProvider }
-        return try {
+        fun bindWith(effect: Media3Effect?) {
+            val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(vc)
+            effect?.let { group.addEffect(it) }
             p.unbindAll()
-            camera = p.bindToLifecycle(this, cam.info.cameraSelector, preview, vc)
+            camera = p.bindToLifecycle(this, cam.info.cameraSelector, group.build())
+        }
+        return try {
+            lookEffect?.close(); lookEffect = null
+            val effect = makeLookEffect()
+            lookUnavailable = false
+            try {
+                bindWith(effect)
+                lookEffect = effect
+            } catch (e: Exception) {
+                if (effect == null) throw e
+                // The phone can't run the look with this format: keep the quality, drop the live look.
+                effect.close()
+                bindWith(null)
+                lookUnavailable = true
+            }
             videoCapture = vc
             val res = vc.resolutionInfo?.resolution
             val w = res?.let { max(it.width, it.height) } ?: q.w
@@ -435,7 +461,7 @@ class MainActivity : AppCompatActivity() {
 
     fun refreshHud() {
         val a = active ?: return
-        b.summary.text = a.summary + if (focusLocked) " · AE/AF LOCK" else ""
+        b.summary.text = a.summary + (if (focusLocked) " · AE/AF LOCK" else "")
         b.rate.text = "${a.bitrate / 1_000_000} Mb/s\n→ MOVIES"
         b.lenses.removeAllViews()
         if (cams.size > 1) {
@@ -529,6 +555,9 @@ class MainActivity : AppCompatActivity() {
             m.show()
         }
         b.clips.setOnClickListener { showClips() }
+        liveLook = runCatching { Look.valueOf(prefs.getString("look", "NATURAL")!!) }.getOrDefault(Look.NATURAL)
+        bakeLook = prefs.getBoolean("bakeLook", false)
+        b.lookMode.setOnClickListener { if (recording == null) showLooks() }
         refreshModeChips()
     }
 
@@ -596,6 +625,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshModeChips() {
         b.expMode.text = "EXP ${expMode.short}"
         b.wbMode.text = "WB ${wb.short}"
+        b.lookMode.text = "LOOK " + (if (liveLook == Look.NATURAL) "OFF" else liveLook.label.uppercase()) + if (bakeLook && liveLook != Look.NATURAL) " ● REC" else ""
         b.exposure.value = expValue
     }
 
@@ -617,13 +647,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun makeLookEffect(): Media3Effect? {
+        if (liveLook == Look.NATURAL) return null
+        val targets = if (bakeLook) CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE else CameraEffect.PREVIEW
+        return Media3Effect(this, targets, ContextCompat.getMainExecutor(this)) { t ->
+            toast("Live look stopped: ${t.message}")
+        }.also { it.setEffects(listOf(LookEffect(liveLook))) }
+    }
+
+    private fun setLook(look: Look, bake: Boolean) {
+        val rebind = bake != bakeLook || (look == Look.NATURAL) != (liveLook == Look.NATURAL) || lookEffect == null
+        liveLook = look; bakeLook = bake
+        prefs.edit().putString("look", look.name).putBoolean("bakeLook", bake).apply()
+        if (rebind) bindBest() else lookEffect?.setEffects(listOf(LookEffect(look)))
+        refreshModeChips()
+        refreshHud()
+        if (lookUnavailable && look != Look.NATURAL) toast("This phone can't show the look live at this quality. It's still applied when you export from Clips.", long = true)
+    }
+
+    private fun showLooks() {
+        val looks = Look.entries
+        val items = looks.map { "${it.label}: ${it.blurb}" } + listOf(
+            if (bakeLook) "✓ Record with the look (on)" else "Record with the look (off: recording stays clean)")
+        AlertDialog.Builder(this).setTitle("Look")
+            .setSingleChoiceItems(items.toTypedArray(), looks.indexOf(liveLook)) { d, i ->
+                d.dismiss()
+                if (i < looks.size) setLook(looks[i], bakeLook) else setLook(liveLook, !bakeLook)
+            }.show()
+    }
+
     private fun showClips() {
         val clips = Clips.list(this)
         if (clips.isEmpty()) { toast("Clips you record show up here for trimming and looks."); return }
         val fmt = SimpleDateFormat("d MMM HH:mm", Locale.getDefault())
         AlertDialog.Builder(this).setTitle("Clips")
             .setItems(clips.map { "${it.third}\n${fmt.format(Date(it.second))}" }.toTypedArray()) { _, i ->
-                startActivity(Intent(this, ReviewActivity::class.java).setData(clips[i].first))
+                startActivity(Intent(this, ReviewActivity::class.java).setData(clips[i].first).putExtra("look", liveLook.name))
             }.show()
     }
 

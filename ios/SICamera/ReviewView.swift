@@ -162,7 +162,7 @@ struct ReviewView: View {
                             kCMVideoCodecType_AppleProRes422LT, kCMVideoCodecType_AppleProRes422Proxy].contains(sub)
             }
         }
-        if source == .appleLog { look = .natural }
+        look = Look(rawValue: UserDefaults.standard.string(forKey: "look") ?? "") ?? .natural
         duration = dur; start = 0; end = dur
         asset = a
         player.replaceCurrentItem(with: AVPlayerItem(asset: a))

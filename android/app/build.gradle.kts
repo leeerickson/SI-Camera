@@ -59,6 +59,8 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-video:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
+    // Runs the Media3 look shader on the live camera feed.
+    implementation("androidx.camera.media3:media3-effect:1.0.0-alpha04")
 
     // Review: playback with live looks, and export with looks baked in (HDR kept).
     val media3 = "1.8.0"
