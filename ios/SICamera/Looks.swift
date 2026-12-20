@@ -57,20 +57,20 @@ enum Look: String, CaseIterable, Identifiable {
         case .natural:
             break
         case .crisp:
-            x = contrast(x, 1.12)
-            x = vibrance(x, 0.30)
-            x = saturate(x, 1.08)
+            x = contrast(x, 1.14)
+            x = vibrance(x, 0.16)
+            x = saturate(x, 1.03)
         case .film:
-            x = contrast(x, 1.04)
-            x = shoulder(x, knee: 2.0, range: 2.6)
+            x = contrast(x, 1.0)
+            x = shoulder(x, knee: 1.5, range: 2.0)
             let s = stops(luma(x))
             // Warm mids, slightly teal deep shadows.
             let shadow = clamp01((-1.5 - s) / 3.0)
             let mid = clamp01(1 - abs(s) / 3.0)
-            x *= SIMD3(1 + 0.025 * mid - 0.02 * shadow, 1 + 0.008 * shadow, 1 - 0.025 * mid + 0.035 * shadow)
+            x *= SIMD3(1 + 0.04 * mid - 0.04 * shadow, 1 + 0.015 * shadow, 1 - 0.04 * mid + 0.06 * shadow)
             // Highlights lose saturation the way film does.
             let hl = clamp01((s - 1.0) / 2.5)
-            x = saturate(x, 0.94 - 0.30 * hl)
+            x = saturate(x, 0.90 - 0.30 * hl)
             x += SIMD3(repeating: 0.0012)   // gentle toe
         case .polaroid:
             x = contrast(x, 0.82)
@@ -78,7 +78,7 @@ enum Look: String, CaseIterable, Identifiable {
             let s = stops(luma(x))
             let hl = clamp01((s + 0.5) / 2.5)
             let sh = clamp01((-0.5 - s) / 3.0)
-            x *= SIMD3(1 + 0.07 * hl - 0.05 * sh, 1 + 0.035 * hl + 0.02 * sh, 1 - 0.13 * hl + 0.07 * sh)
+            x *= SIMD3(1 + 0.08 * hl - 0.07 * sh, 1 + 0.06 * hl + 0.04 * sh, 1 - 0.18 * hl + 0.10 * sh)
             x = saturate(x, 0.80)
             let y = luma(x)
             x.x += 0.18 * max(0, x.x - y)   // reds still pop

@@ -6,6 +6,13 @@ struct ContentView: View {
     @State private var showSettings = false
     @State private var focusPoint: CGPoint?
     @State private var focusLockedTap = false
+    @State private var showClips = false
+    @State private var reviewClip: ClipRef?
+    @StateObject private var levelMonitor = LevelMonitor()
+    @AppStorage("ovCenter") private var ovCenter = true
+    @AppStorage("ovSafe") private var ovSafe = false
+    @AppStorage("ovThirds") private var ovThirds = true
+    @AppStorage("ovLevel") private var ovLevel = true
 
     var body: some View {
         ZStack {
@@ -24,6 +31,23 @@ struct ContentView: View {
 
                 if engine.setup.width == 0 { noCameraView }
 
+                GeometryReader { g in
+                    FramingOverlay(videoRect: videoRect(in: g.size, videoW: engine.setup.width, videoH: engine.setup.height),
+                                   center: ovCenter, safe: ovSafe, thirds: ovThirds, level: ovLevel, roll: levelMonitor.roll)
+                }
+                .ignoresSafeArea()
+
+                // Always-on exposure slider, right edge.
+                HStack {
+                    Spacer()
+                    SISlider(axis: .vertical, value: Binding(get: { Double(engine.exposureValue) },
+                                                             set: { engine.setExposureValue(Float($0)) }),
+                             label: exposureLabel, onReset: { engine.setExposureValue(0.5) })
+                        .frame(width: 34, height: 230)
+                        .padding(.trailing, 10)
+                        .disabled(engine.setup.width == 0)
+                }
+
                 if let p = focusPoint {
                     RoundedRectangle(cornerRadius: 6)
                         .stroke(focusLockedTap ? SI.gold : SI.cyan, lineWidth: 2)
@@ -40,7 +64,12 @@ struct ContentView: View {
                 }
             }
         }
-        .onAppear { engine.start() }
+        .onAppear { engine.start(); levelMonitor.start() }
+        .sheet(isPresented: $showClips) {
+            ClipsView { c in showClips = false; DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { reviewClip = c } }
+                .environmentObject(engine)
+        }
+        .fullScreenCover(item: $reviewClip) { c in ReviewView(clip: c).environmentObject(engine) }
         .sheet(isPresented: $showSettings) {
             SettingsView().environmentObject(engine)
         }
@@ -94,6 +123,9 @@ struct ContentView: View {
                         Chip(text: "AE/AF LOCK", color: SI.gold)
                     }
                 }
+                if engine.isoNow > 0 {
+                    Chip(text: readout, color: SI.value)
+                }
                 if engine.thermal == .serious || engine.thermal == .critical {
                     Chip(text: engine.thermal == .critical ? "TOO HOT" : "HOT", color: engine.thermal == .critical ? SI.error : SI.warn)
                 }
@@ -102,12 +134,84 @@ struct ContentView: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 8)
+        .overlay(alignment: .bottomLeading) { quickMenus.offset(y: 44).padding(.leading, 14) }
+    }
+
+    private var quickMenus: some View {
+        HStack(spacing: 6) {
+            Menu {
+                Picker("Exposure", selection: Binding(get: { engine.exposureMode }, set: { engine.setExposureMode($0) })) {
+                    ForEach(ExposureMode.allCases) { Text($0.label).tag($0) }
+                }
+            } label: { Chip(text: "EXP \(engine.exposureMode.short)", color: SI.label) }
+            Menu {
+                Picker("White balance", selection: Binding(get: { engine.whiteBalance }, set: { engine.setWhiteBalance($0) })) {
+                    ForEach(WhiteBalance.allCases.filter { $0 != .custom }) { Text($0.label).tag($0) }
+                }
+                Menu("Custom Kelvin") {
+                    ForEach([2800, 3200, 4000, 4500, 5000, 5600, 6000, 6500, 7500, 9000], id: \.self) { k in
+                        Button("\(k)K") { engine.setWhiteBalance(.custom, kelvin: Float(k)) }
+                    }
+                }
+            } label: { Chip(text: "WB \(wbShort)", color: SI.label) }
+            Menu {
+                Toggle("Centre mark", isOn: $ovCenter)
+                Toggle("Rule of thirds", isOn: $ovThirds)
+                Toggle("Safe areas", isOn: $ovSafe)
+                Toggle("Level", isOn: $ovLevel)
+            } label: { Chip(text: "GUIDES", color: SI.label) }
+        }
+        .disabled(engine.setup.width == 0)
+    }
+
+    private var wbShort: String {
+        switch engine.whiteBalance {
+        case .auto: return "AUTO"
+        case .locked: return "LOCK"
+        case .custom: return "\(Int(engine.customKelvin))K"
+        default: return "\(Int(engine.whiteBalance.kelvin ?? 0))K"
+        }
+    }
+
+    private var readout: String {
+        let sh = engine.shutterNow > 0 ? "1/\(Int((1 / engine.shutterNow).rounded()))" : "—"
+        let k = engine.kelvinNow > 0 ? " · \(Int((engine.kelvinNow / 50).rounded() * 50))K" : ""
+        return "ISO \(Int(engine.isoNow)) · \(sh)\(k)"
+    }
+
+    private var exposureLabel: String {
+        switch engine.exposureMode {
+        case .auto:
+            let ev = -3 + 6 * Double(engine.exposureValue)
+            return String(format: "EV %@%.1f", ev >= 0 ? "+" : "", ev)
+        case .nativeISO:
+            return engine.shutterNow > 0 ? "1/\(Int((1 / engine.shutterNow).rounded()))" : "SHUTTER"
+        case .shutter180:
+            return "ISO \(Int(engine.isoNow))"
+        }
+    }
+
+    private var zoomBinding: Binding<Double> {
+        Binding(get: {
+            let r = engine.zoomRange
+            guard r.upperBound > r.lowerBound else { return 0 }
+            return Double(log(engine.zoom / r.lowerBound) / log(r.upperBound / r.lowerBound))
+        }, set: { t in
+            let r = engine.zoomRange
+            engine.setZoom(r.lowerBound * pow(r.upperBound / r.lowerBound, CGFloat(t)))
+        })
     }
 
     // MARK: Bottom
 
     private var bottomBar: some View {
         VStack(spacing: 14) {
+            if engine.zoomRange.upperBound > engine.zoomRange.lowerBound {
+                SISlider(axis: .horizontal, value: zoomBinding, label: String(format: "%.1f×", engine.zoom),
+                         onReset: { engine.setZoom(engine.zoomRange.lowerBound) })
+                    .frame(width: 240, height: 30)
+                    .padding(.top, 10)
+            }
             if engine.lenses.count > 1 {
                 HStack(spacing: 8) {
                     ForEach(engine.lenses) { lens in
@@ -128,8 +232,24 @@ struct ContentView: View {
                 }
             }
             HStack(alignment: .center) {
+                Button { showClips = true } label: {
+                    Image(systemName: "film.stack")
+                        .font(.system(size: 18, weight: .semibold)).foregroundStyle(.white)
+                        .frame(width: 46, height: 46)
+                        .background(SI.control.opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(SI.bezel, lineWidth: 1))
+                        .overlay(alignment: .topTrailing) {
+                            if !engine.clips.isEmpty {
+                                Text("\(engine.clips.count)").font(SI.mono(10)).foregroundStyle(SI.navyText)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(SI.gold, in: Capsule()).offset(x: 6, y: -6)
+                            }
+                        }
+                }
+                .disabled(engine.isRecording)
+                .accessibilityLabel("Clips: review and trim")
                 AudioMeter(levels: engine.audioLevels)
-                    .frame(width: 60, height: 44)
+                    .frame(width: 40, height: 44)
                 Spacer()
                 recordButton
                 Spacer()
@@ -140,7 +260,7 @@ struct ContentView: View {
                         .font(SI.mono(11)).foregroundStyle(SI.value)
                         .lineLimit(1)
                 }
-                .frame(width: 60 + 30, alignment: .trailing)
+                .frame(width: 96, alignment: .trailing)
             }
         }
         .padding(.horizontal, 18)

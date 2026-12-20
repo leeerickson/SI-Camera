@@ -29,6 +29,19 @@ final class CameraEngine: NSObject, ObservableObject {
     @Published var focusLocked = false
     @Published var externalFolderName: String?
     @Published var savedCount = 0
+    @Published var clips: [ClipRef] = ClipRef.load()
+
+    // Live controls: on-screen sliders and the exposure / white balance modes.
+    @Published var zoom: CGFloat = 1
+    @Published var zoomRange: ClosedRange<CGFloat> = 1...1
+    @Published var exposureMode: ExposureMode = ExposureMode(rawValue: UserDefaults.standard.string(forKey: "exposureMode") ?? "") ?? .auto
+    @Published var exposureValue: Float = 0.5
+    @Published var whiteBalance: WhiteBalance = WhiteBalance(rawValue: UserDefaults.standard.string(forKey: "whiteBalance") ?? "") ?? .auto
+    @Published var customKelvin: Float = Float(UserDefaults.standard.integer(forKey: "customKelvin")).nonZero ?? 5600
+    @Published var isoNow: Float = 0
+    @Published var shutterNow: Double = 0
+    @Published var kelvinNow: Float = 0
+    @Published var nativeISO: Float = 0
 
     // Options for the settings sheet, for the current lens.
     @Published var resolutionOptions: [CaptureChoice.Resolution] = []
@@ -54,6 +67,7 @@ final class CameraEngine: NSObject, ObservableObject {
     private var meterTimer: Timer?
     private var configured = false
     private var currentURL: URL?
+    private var deviceObs: [NSKeyValueObservation] = []
     private var externalURL: URL?
 
     private let standardRates: [Double] = [240, 120, 100, 60, 50, 48, 30, 25, 24]
@@ -298,6 +312,7 @@ final class CameraEngine: NSObject, ObservableObject {
             }
             session.addInput(input)
             videoInput = input
+            observe(p.device)
             DispatchQueue.main.async { self.setupRotation(for: p.device) }
         }
         do {
@@ -311,7 +326,17 @@ final class CameraEngine: NSObject, ObservableObject {
             p.device.activeVideoMaxFrameDuration = duration
             if p.device.isFocusModeSupported(.continuousAutoFocus) { p.device.focusMode = .continuousAutoFocus }
             if p.device.isExposureModeSupported(.continuousAutoExposure) { p.device.exposureMode = .continuousAutoExposure }
+            p.device.videoZoomFactor = max(1, p.device.minAvailableVideoZoomFactor)
+            let zr = max(1, p.device.minAvailableVideoZoomFactor)...max(1, min(p.device.maxAvailableVideoZoomFactor, 10))
+            let native = p.info.format.minISO
             p.device.unlockForConfiguration()
+            DispatchQueue.main.async {
+                self.zoomRange = zr
+                self.zoom = zr.lowerBound
+                self.nativeISO = native
+                self.applyExposure()
+                self.applyWhiteBalance()
+            }
             DispatchQueue.main.async { self.focusLocked = false }
         } catch {
             post(status: "Couldn't configure the camera: \(error.localizedDescription)")
@@ -587,21 +612,28 @@ final class CameraEngine: NSObject, ObservableObject {
     private func post(status: String) { DispatchQueue.main.async { self.status = status } }
     private func post(notice: String) { DispatchQueue.main.async { self.notice = notice } }
 
-    private func saveToPhotos(_ url: URL) {
+    /// Saves a finished file to Photos (moving it, so there's no second copy) and lists it in clips.
+    func saveToPhotos(_ url: URL, summary: String? = nil) {
+        let summary = summary ?? setupSummaryForClip()
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { auth in
             guard auth == .authorized || auth == .limited else {
+                self.addClip(ClipRef(path: url.path, summary: summary))
                 self.post(notice: "Saved in Files › SI Camera (Photos access is off).")
                 return
             }
+            var placeholder: String?
             PHPhotoLibrary.shared().performChanges({
                 let req = PHAssetCreationRequest.forAsset()
+                placeholder = req.placeholderForCreatedAsset?.localIdentifier
                 let opts = PHAssetResourceCreationOptions()
                 opts.shouldMoveFile = true   // no second copy of a multi-gigabyte ProRes file
                 req.addResource(with: .video, fileURL: url, options: opts)
             }) { ok, err in
                 if ok {
                     self.post(notice: "Saved to Photos.")
+                    if let id = placeholder { self.addClip(ClipRef(photosID: id, summary: summary)) }
                 } else {
+                    self.addClip(ClipRef(path: url.path, summary: summary))
                     self.post(notice: "Kept in Files › SI Camera (Photos said: \(err?.localizedDescription ?? "no")).")
                 }
                 DispatchQueue.main.async { self.refreshStorage() }
@@ -628,12 +660,167 @@ extension CameraEngine: AVCaptureFileOutputRecordingDelegate {
             post(notice: "Recording failed: \(error?.localizedDescription ?? "unknown error")")
             return
         }
+        let summary = setupSummaryForClip()
         if external {
+            addClip(ClipRef(path: outputFileURL.path, summary: summary))
             post(notice: "Saved to \(externalFolderName ?? "your folder").")
         } else if readChoice().saveToPhotos {
-            saveToPhotos(outputFileURL)
+            saveToPhotos(outputFileURL, summary: summary)
         } else {
+            addClip(ClipRef(path: outputFileURL.path, summary: summary))
             post(notice: "Saved in Files › SI Camera.")
         }
     }
+}
+
+// MARK: - Live controls: zoom, exposure, white balance, clips
+
+extension CameraEngine {
+    func setZoom(_ z: CGFloat) {
+        let v = min(max(z, zoomRange.lowerBound), zoomRange.upperBound)
+        zoom = v
+        queue.async {
+            guard let d = self.videoInput?.device, (try? d.lockForConfiguration()) != nil else { return }
+            d.videoZoomFactor = v
+            d.unlockForConfiguration()
+        }
+    }
+
+    func setExposureMode(_ m: ExposureMode) {
+        // Carry the current brightness into the new mode so the picture doesn't jump.
+        guard let d = videoInput?.device else { exposureMode = m; return }
+        let f = d.activeFormat
+        let maxDur = min(f.maxExposureDuration.seconds, 1 / max(setup.fps, 1))
+        let minDur = f.minExposureDuration.seconds
+        switch m {
+        case .auto:
+            exposureValue = 0.5
+        case .nativeISO:
+            let needed = d.exposureDuration.seconds * Double(d.iso) / Double(f.minISO)
+            exposureValue = Float(logPos(min(max(needed, minDur), maxDur), minDur, maxDur))
+        case .shutter180:
+            let dur = min(max(1 / (2 * max(setup.fps, 1)), minDur), maxDur)
+            let needed = Double(d.iso) * d.exposureDuration.seconds / dur
+            exposureValue = Float(logPos(min(max(needed, Double(f.minISO)), Double(f.maxISO)), Double(f.minISO), Double(f.maxISO)))
+        }
+        exposureMode = m
+        UserDefaults.standard.set(m.rawValue, forKey: "exposureMode")
+        applyExposure()
+    }
+
+    func setExposureValue(_ v: Float) {
+        exposureValue = min(max(v, 0), 1)
+        applyExposure()
+    }
+
+    func applyExposure() {
+        let mode = exposureMode, v = Double(exposureValue), fps = max(setup.fps, 1)
+        queue.async {
+            guard let d = self.videoInput?.device, (try? d.lockForConfiguration()) != nil else { return }
+            defer { d.unlockForConfiguration() }
+            let f = d.activeFormat
+            let maxDur = min(f.maxExposureDuration.seconds, 1 / fps)
+            let minDur = f.minExposureDuration.seconds
+            switch mode {
+            case .auto:
+                if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+                let lo = max(-3, d.minExposureTargetBias), hi = min(3, d.maxExposureTargetBias)
+                d.setExposureTargetBias(Float(lo + Float(v) * (hi - lo)), completionHandler: nil)
+            case .nativeISO:
+                guard d.isExposureModeSupported(.custom) else { return }
+                let dur = linFromLog(v, minDur, maxDur)
+                d.setExposureModeCustom(duration: CMTime(seconds: dur, preferredTimescale: 1_000_000), iso: f.minISO, completionHandler: nil)
+            case .shutter180:
+                guard d.isExposureModeSupported(.custom) else { return }
+                let dur = min(max(1 / (2 * fps), minDur), maxDur)
+                let iso = Float(linFromLog(v, Double(f.minISO), Double(f.maxISO)))
+                d.setExposureModeCustom(duration: CMTime(seconds: dur, preferredTimescale: 1_000_000), iso: iso, completionHandler: nil)
+            }
+        }
+    }
+
+    func setWhiteBalance(_ wb: WhiteBalance, kelvin: Float? = nil) {
+        whiteBalance = wb
+        if let kelvin { customKelvin = kelvin; UserDefaults.standard.set(Int(kelvin), forKey: "customKelvin") }
+        UserDefaults.standard.set(wb.rawValue, forKey: "whiteBalance")
+        applyWhiteBalance()
+    }
+
+    func applyWhiteBalance() {
+        let wb = whiteBalance, custom = customKelvin
+        queue.async {
+            guard let d = self.videoInput?.device, (try? d.lockForConfiguration()) != nil else { return }
+            defer { d.unlockForConfiguration() }
+            switch wb {
+            case .auto:
+                if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
+            case .locked:
+                if d.isWhiteBalanceModeSupported(.locked) { d.whiteBalanceMode = .locked }
+            default:
+                guard d.isLockingWhiteBalanceWithCustomDeviceGainsSupported else { return }
+                let k = wb == .custom ? custom : (wb.kelvin ?? 5600)
+                var g = d.deviceWhiteBalanceGains(for: .init(temperature: k, tint: 0))
+                let mx = d.maxWhiteBalanceGain
+                // Gains must sit in 1...max; scale so the smallest is 1, then clamp.
+                let lo = min(g.redGain, g.greenGain, g.blueGain)
+                if lo > 0 { g.redGain /= lo; g.greenGain /= lo; g.blueGain /= lo }
+                g.redGain = min(max(g.redGain, 1), mx)
+                g.greenGain = min(max(g.greenGain, 1), mx)
+                g.blueGain = min(max(g.blueGain, 1), mx)
+                d.setWhiteBalanceModeLocked(with: g, completionHandler: nil)
+            }
+        }
+    }
+
+    fileprivate func observe(_ d: AVCaptureDevice) {
+        deviceObs = [
+            d.observe(\.iso, options: [.new]) { [weak self] dev, _ in
+                let v = dev.iso
+                DispatchQueue.main.async { self?.isoNow = v }
+            },
+            d.observe(\.exposureDuration, options: [.new]) { [weak self] dev, _ in
+                let v = dev.exposureDuration.seconds
+                DispatchQueue.main.async { self?.shutterNow = v }
+            },
+            d.observe(\.deviceWhiteBalanceGains, options: [.new]) { [weak self] dev, _ in
+                var g = dev.deviceWhiteBalanceGains
+                let mx = dev.maxWhiteBalanceGain
+                g.redGain = min(max(g.redGain, 1), mx); g.greenGain = min(max(g.greenGain, 1), mx); g.blueGain = min(max(g.blueGain, 1), mx)
+                let t = dev.temperatureAndTintValues(for: g).temperature
+                DispatchQueue.main.async { self?.kelvinNow = t }
+            },
+        ]
+    }
+
+    func setupSummaryForClip() -> String {
+        var s = ""
+        if Thread.isMainThread { s = setup.summary } else { DispatchQueue.main.sync { s = self.setup.summary } }
+        return s
+    }
+
+    func addClip(_ c: ClipRef) {
+        DispatchQueue.main.async {
+            self.clips.insert(c, at: 0)
+            ClipRef.save(self.clips)
+        }
+    }
+
+    func removeClip(_ c: ClipRef) {
+        clips.removeAll { $0.id == c.id }
+        ClipRef.save(clips)
+    }
+}
+
+private func logPos(_ v: Double, _ lo: Double, _ hi: Double) -> Double {
+    guard hi > lo, lo > 0 else { return 0.5 }
+    return (log(v) - log(lo)) / (log(hi) - log(lo))
+}
+
+private func linFromLog(_ t: Double, _ lo: Double, _ hi: Double) -> Double {
+    guard hi > lo, lo > 0 else { return lo }
+    return exp(log(lo) + min(max(t, 0), 1) * (log(hi) - log(lo)))
+}
+
+extension Float {
+    var nonZero: Float? { self == 0 ? nil : self }
 }

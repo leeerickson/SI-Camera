@@ -25,6 +25,7 @@ targets:
         NSCameraUsageDescription: SI Camera records video from your camera.
         NSMicrophoneUsageDescription: SI Camera records sound with your video.
         NSPhotoLibraryAddUsageDescription: SI Camera saves your recordings to Photos.
+        NSPhotoLibraryUsageDescription: SI Camera opens clips you recorded so you can trim them and apply looks.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UILaunchScreen:

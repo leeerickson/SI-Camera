@@ -234,3 +234,68 @@ func proResMbps(width: Int, height: Int, fps: Double, codec: VideoCodec) -> Doub
     }
     return base * Double(width * height) / (1920.0 * 1080.0) * fps / 30.0
 }
+
+/// How exposure is driven. The on-screen vertical slider controls a different thing in each.
+enum ExposureMode: String, CaseIterable, Identifiable, Codable {
+    case auto, nativeISO, shutter180
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .auto: return "Auto (slider = brightness)"
+        case .nativeISO: return "Native ISO (slider = shutter)"
+        case .shutter180: return "180° shutter (slider = ISO)"
+        }
+    }
+    var short: String {
+        switch self {
+        case .auto: return "AUTO"
+        case .nativeISO: return "NATIVE ISO"
+        case .shutter180: return "180°"
+        }
+    }
+}
+
+enum WhiteBalance: String, CaseIterable, Identifiable, Codable {
+    case auto, locked, daylight, cloudy, shade, tungsten, fluorescent, custom
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .auto: return "Auto"
+        case .locked: return "Lock current"
+        case .daylight: return "Daylight 5600K"
+        case .cloudy: return "Cloudy 6500K"
+        case .shade: return "Shade 7500K"
+        case .tungsten: return "Tungsten 3200K"
+        case .fluorescent: return "Fluorescent 4000K"
+        case .custom: return "Custom Kelvin"
+        }
+    }
+    var kelvin: Float? {
+        switch self {
+        case .daylight: return 5600
+        case .cloudy: return 6500
+        case .shade: return 7500
+        case .tungsten: return 3200
+        case .fluorescent: return 4000
+        default: return nil
+        }
+    }
+}
+
+/// A recording the app made, for review and trimming.
+struct ClipRef: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var photosID: String?
+    var path: String?
+    var date = Date()
+    var summary: String
+
+    static func load() -> [ClipRef] {
+        guard let d = UserDefaults.standard.data(forKey: "clips"),
+              let c = try? JSONDecoder().decode([ClipRef].self, from: d) else { return [] }
+        return c
+    }
+    static func save(_ clips: [ClipRef]) {
+        if let d = try? JSONEncoder().encode(Array(clips.prefix(30))) { UserDefaults.standard.set(d, forKey: "clips") }
+    }
+}

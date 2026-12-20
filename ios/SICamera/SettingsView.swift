@@ -64,6 +64,31 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Picker("Mode", selection: Binding(get: { engine.exposureMode }, set: { engine.setExposureMode($0) })) {
+                        ForEach(ExposureMode.allCases) { Text($0.label).tag($0) }
+                    }
+                    Picker("White balance", selection: Binding(get: { engine.whiteBalance }, set: { engine.setWhiteBalance($0) })) {
+                        ForEach(WhiteBalance.allCases) { Text($0.label).tag($0) }
+                    }
+                    if engine.whiteBalance == .custom {
+                        Stepper("Custom: \(Int(engine.customKelvin))K", value: Binding(get: { Double(engine.customKelvin) },
+                                set: { engine.setWhiteBalance(.custom, kelvin: Float($0)) }), in: 2000...10000, step: 100)
+                    }
+                    if engine.nativeISO > 0 { row("Native ISO (this format)", "\(Int(engine.nativeISO))") }
+                } header: {
+                    Text("Exposure and colour")
+                } footer: {
+                    Text("Native ISO holds the sensor at its base ISO, the cleanest it gets, and the slider sets the shutter. 180° shutter fixes the shutter at 1/(2 × frame rate) for natural motion blur, and the slider sets ISO.")
+                }
+
+                Section {
+                    Text("Three looks, Crisp, Film (ARRI-style) and Polaroid '80s, are applied when you review a clip: open Clips, pick a look, then export as 10-bit HDR HEVC or ProRes 422 HQ. Recording always stays clean, so you can change your mind later.")
+                        .foregroundStyle(SI.text)
+                    Text("The same looks are in Files › SI Camera › LUTs as .cube files for Resolve, Premiere, Final Cut or LumaFusion.")
+                        .foregroundStyle(SI.value)
+                } header: { Text("Looks") }
+
+                Section {
                     Picker("Audio", selection: bind(\.audio)) {
                         ForEach(AudioQuality.allCases) { a in Text(a.label).tag(a) }
                     }
