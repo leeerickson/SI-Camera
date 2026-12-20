@@ -1,0 +1,237 @@
+@file:Suppress("UnsafeOptInUsageError")
+
+package com.streamingidiot.sicamera
+
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
+import androidx.media3.ui.PlayerView
+import com.google.android.material.slider.RangeSlider
+import java.io.File
+import java.util.Locale
+import kotlin.concurrent.thread
+
+/** Plays a clip, trims it losslessly, or exports it with one of the looks baked in (HDR kept). */
+class ReviewActivity : AppCompatActivity() {
+    private lateinit var uri: Uri
+    private lateinit var player: ExoPlayer
+    private lateinit var range: RangeSlider
+    private lateinit var status: TextView
+    private lateinit var lookRow: LinearLayout
+    private var look = Look.NATURAL
+    private var durationMs = 0L
+    private val ui = Handler(Looper.getMainLooper())
+    private var busy = false
+    private val dp by lazy { resources.displayMetrics.density }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        uri = intent.data ?: run { finish(); return }
+        player = ExoPlayer.Builder(this).build()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(getColor(R.color.ground))
+            setPadding(px(16), px(16), px(16), px(20))
+        }
+        root.addView(TextView(this).apply {
+            text = "REVIEW"; textSize = 16f; typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.1f
+            setTextColor(getColor(R.color.label))
+        })
+        val pv = PlayerView(this).apply { this.player = this@ReviewActivity.player; setBackgroundColor(0xFF000000.toInt()) }
+        root.addView(pv, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = px(10) })
+
+        range = RangeSlider(this).apply {
+            valueFrom = 0f; valueTo = 1f; values = listOf(0f, 1f)
+            trackActiveTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.gold))
+            thumbTintList = android.content.res.ColorStateList.valueOf(0xFFFFFFFF.toInt())
+            setLabelFormatter { v -> fmt(v.toLong()) }
+            addOnChangeListener { s, v, fromUser ->
+                if (fromUser) player.seekTo(v.toLong())
+                status.text = "Trim ${fmt(s.values[0].toLong())} to ${fmt(s.values[1].toLong())} (${fmt((s.values[1] - s.values[0]).toLong())})"
+            }
+        }
+        status = TextView(this).apply { setTextColor(getColor(R.color.value)); textSize = 13f; gravity = Gravity.CENTER }
+        root.addView(range)
+        root.addView(status)
+
+        root.addView(TextView(this).apply {
+            text = "LOOK"; setTextColor(getColor(R.color.cyan)); textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.12f; setPadding(0, px(12), 0, px(6))
+        })
+        lookRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(HorizontalScrollView(this).apply { addView(lookRow); isHorizontalScrollBarEnabled = false })
+        drawLooks()
+
+        root.addView(button("SAVE TRIM (NO QUALITY LOSS)", primary = true) { saveTrim() },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(16) })
+        root.addView(button("EXPORT WITH LOOK (10-BIT HDR HEVC)", primary = false) { exportLook() },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10) })
+        root.addView(TextView(this).apply {
+            text = "Trims copy the original frames, starting at the keyframe at or before the trim point. A look needs a new encode, made at a high bitrate and kept in HDR."
+            setTextColor(getColor(R.color.value)); textSize = 11f; gravity = Gravity.CENTER; setPadding(0, px(8), 0, 0)
+        })
+        setContentView(root)
+
+        player.setMediaItem(MediaItem.fromUri(uri))
+        player.repeatMode = Player.REPEAT_MODE_ONE
+        player.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY && durationMs == 0L) {
+                    durationMs = player.duration.coerceAtLeast(1)
+                    range.valueTo = durationMs.toFloat()
+                    range.values = listOf(0f, durationMs.toFloat())
+                }
+            }
+        })
+        player.prepare()
+        player.play()
+        ui.post(object : Runnable {
+            override fun run() {
+                if (durationMs > 0 && player.currentPosition > range.values[1]) player.seekTo(range.values[0].toLong())
+                ui.postDelayed(this, 100)
+            }
+        })
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        ui.removeCallbacksAndMessages(null)
+        player.release()
+    }
+
+    private fun px(v: Int) = (v * dp).toInt()
+
+    private fun fmt(ms: Long) = String.format(Locale.US, "%d:%02d.%d", ms / 60000, (ms / 1000) % 60, (ms / 100) % 10)
+
+    private fun button(label: String, primary: Boolean, onClick: () -> Unit) = TextView(this).apply {
+        text = label; gravity = Gravity.CENTER; textSize = 15f; typeface = Typeface.DEFAULT_BOLD
+        setTextColor(getColor(if (primary) R.color.navy_text else R.color.label))
+        setBackgroundResource(if (primary) R.drawable.pill_on else R.drawable.pill_off)
+        setPadding(0, px(13), 0, px(13))
+        setOnClickListener { if (!busy) onClick() }
+    }
+
+    private fun drawLooks() {
+        lookRow.removeAllViews()
+        for (l in Look.entries) {
+            val on = l == look
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(if (on) R.drawable.card_on else R.drawable.card_off)
+                setPadding(px(10), px(8), px(10), px(8))
+                setOnClickListener { look = l; player.setVideoEffects(if (l == Look.NATURAL) emptyList() else listOf(LookEffect(l))); drawLooks() }
+            }
+            card.addView(TextView(this).apply {
+                text = l.label; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
+                setTextColor(getColor(if (on) R.color.navy_text else R.color.label))
+            })
+            card.addView(TextView(this).apply {
+                text = l.blurb; textSize = 11f; maxLines = 2
+                setTextColor(if (on) 0xCC14183C.toInt() else getColor(R.color.value))
+            })
+            lookRow.addView(card, LinearLayout.LayoutParams(px(160), px(70)).apply { marginEnd = px(8) })
+        }
+    }
+
+    private fun progressDialog(title: String): Pair<AlertDialog, TextView> {
+        val tv = TextView(this).apply { setTextColor(getColor(R.color.text)); textSize = 15f; setPadding(px(24), px(16), px(24), px(8)); text = "0%" }
+        val d = AlertDialog.Builder(this).setTitle(title).setView(tv).setCancelable(false).show()
+        return d to tv
+    }
+
+    private fun saveTrim() {
+        busy = true
+        val (d, tv) = progressDialog("Saving trim…")
+        val s = (range.values[0] * 1000).toLong(); val e = (range.values[1] * 1000).toLong()
+        thread {
+            val result = runCatching { Trimmer.trim(this, uri, s, e) { p -> ui.post { tv.text = "${(p * 100).toInt()}%" } } }
+            ui.post {
+                d.dismiss(); busy = false
+                result.onSuccess { out -> Clips.add(this, out, "TRIM"); status.text = "Saved to Movies › SI Camera" }
+                    .onFailure { status.text = "Trim failed: ${it.message}" }
+            }
+        }
+    }
+
+    private fun exportLook() {
+        busy = true
+        val (d, tv) = progressDialog("Exporting ${look.label}…")
+        val item = MediaItem.Builder().setUri(uri).setClippingConfiguration(
+            MediaItem.ClippingConfiguration.Builder()
+                .setStartPositionMs(range.values[0].toLong())
+                .setEndPositionMs(range.values[1].toLong())
+                .build()
+        ).build()
+        val effects = if (look == Look.NATURAL) Effects.EMPTY else Effects(emptyList(), listOf(LookEffect(look)))
+        val edited = EditedMediaItem.Builder(item).setEffects(effects).build()
+        val out = File(cacheDir, "export.mp4").also { it.delete() }
+        val transformer = Transformer.Builder(this)
+            .setVideoMimeType(MimeTypes.VIDEO_H265)
+            .setEncoderFactory(
+                DefaultEncoderFactory.Builder(this)
+                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(120_000_000).build())
+                    .build()
+            )
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    d.dismiss(); busy = false
+                    runCatching { Trimmer.importFile(this@ReviewActivity, out, look.name.lowercase()) }
+                        .onSuccess { u -> Clips.add(this@ReviewActivity, u, look.label.uppercase()); status.text = "Saved to Movies › SI Camera" }
+                        .onFailure { status.text = "Couldn't save: ${it.message}" }
+                }
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    d.dismiss(); busy = false
+                    status.text = "Export failed: ${exportException.message}"
+                }
+            })
+            .build()
+        transformer.start(edited, out.absolutePath)
+        val holder = ProgressHolder()
+        ui.post(object : Runnable {
+            override fun run() {
+                if (!busy) return
+                if (transformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) tv.text = "${holder.progress}%"
+                ui.postDelayed(this, 300)
+            }
+        })
+    }
+}
+
+/** Recent recordings and exports, newest first (Uri, time, summary). */
+object Clips {
+    fun list(ctx: android.content.Context): List<Triple<Uri, Long, String>> {
+        val raw = ctx.getSharedPreferences("clips", 0).getString("list", "") ?: ""
+        return raw.split("\n").filter { it.isNotBlank() }.mapNotNull { line ->
+            val p = line.split("|", limit = 3)
+            if (p.size < 3) null else Triple(Uri.parse(p[0]), p[1].toLongOrNull() ?: 0L, p[2])
+        }
+    }
+
+    fun add(ctx: android.content.Context, uri: Uri, summary: String) {
+        val items = listOf(Triple(uri, System.currentTimeMillis(), summary)) + list(ctx)
+        val text = items.take(30).joinToString("\n") { "${it.first}|${it.second}|${it.third.replace("|", "/")}" }
+        ctx.getSharedPreferences("clips", 0).edit().putString("list", text).apply()
+    }
+}

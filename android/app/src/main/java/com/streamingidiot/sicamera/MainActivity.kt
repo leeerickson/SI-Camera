@@ -6,7 +6,21 @@ import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.graphics.LinearGradient
 import android.graphics.Shader
+import android.content.Intent
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.widget.PopupMenu
+import androidx.appcompat.app.AlertDialog
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
@@ -79,6 +93,42 @@ class MainActivity : AppCompatActivity() {
     var active: Active? = null; private set
     private var focusLocked = false
 
+    // Live controls: exposure mode + slider, white balance, guides, level.
+    enum class ExpMode(val label: String, val short: String) {
+        AUTO("Auto (slider = brightness)", "AUTO"),
+        NATIVE("Native ISO (slider = shutter)", "NATIVE ISO"),
+        S180("180° shutter (slider = ISO)", "180°"),
+    }
+    enum class Wb(val label: String, val short: String, val mode: Int) {
+        AUTO("Auto", "AUTO", CaptureRequest.CONTROL_AWB_MODE_AUTO),
+        LOCK("Lock current", "LOCK", CaptureRequest.CONTROL_AWB_MODE_AUTO),
+        DAYLIGHT("Daylight (~5500K)", "DAYLIGHT", CaptureRequest.CONTROL_AWB_MODE_DAYLIGHT),
+        CLOUDY("Cloudy (~6500K)", "CLOUDY", CaptureRequest.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT),
+        SHADE("Shade (~7500K)", "SHADE", CaptureRequest.CONTROL_AWB_MODE_SHADE),
+        TUNGSTEN("Tungsten (~3200K)", "TUNGSTEN", CaptureRequest.CONTROL_AWB_MODE_INCANDESCENT),
+        FLUORESCENT("Fluorescent (~4000K)", "FLUOR", CaptureRequest.CONTROL_AWB_MODE_FLUORESCENT),
+    }
+    private val prefs by lazy { getSharedPreferences("controls", MODE_PRIVATE) }
+    private var expMode = ExpMode.AUTO
+    private var expValue = 0.5f
+    private var wb = Wb.AUTO
+    private var isoRange: Range<Int>? = null
+    private var expRange: Range<Long>? = null
+    private var manualSensor = false
+    @Volatile private var isoNow = 0
+    @Volatile private var shutterNs = 0L
+    private var lastReadout = 0L
+    private val sensors by lazy { getSystemService(SensorManager::class.java) }
+    private val gravity = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            val a = Math.toDegrees(kotlin.math.atan2(e.values[0].toDouble(), e.values[1].toDouble()))
+            var r = a % 90.0
+            if (r > 45) r -= 90.0 else if (r < -45) r += 90.0
+            b.overlay.roll = -r
+        }
+        override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+    }
+
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res[Manifest.permission.CAMERA] == true) startCamera()
         else toast("SI Camera needs the camera. Allow it in Settings › Apps › SI Camera.", long = true)
@@ -112,6 +162,7 @@ class MainActivity : AppCompatActivity() {
         b.summary.setOnClickListener { if (recording == null) SettingsSheet(this).show() }
         setupFocusGestures()
         watchThermal()
+        setupControls()
 
         val need = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         if (need.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) startCamera()
@@ -122,8 +173,17 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    override fun onResume() { super.onResume(); orientation.enable() }
-    override fun onPause() { super.onPause(); orientation.disable(); recording?.stop() }
+    override fun onResume() {
+        super.onResume()
+        orientation.enable()
+        sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { sensors?.registerListener(gravity, it, SensorManager.SENSOR_DELAY_UI) }
+    }
+    override fun onPause() {
+        super.onPause()
+        orientation.disable()
+        sensors?.unregisterListener(gravity)
+        recording?.stop()
+    }
 
     // ---------------------------------------------------------------- Cameras
 
@@ -211,6 +271,7 @@ class MainActivity : AppCompatActivity() {
         toast("This camera wouldn't start with any setting.", long = true)
     }
 
+    @OptIn(ExperimentalCamera2Interop::class)
     private fun tryBind(p: ProcessCameraProvider, cam: Cam, q: QualityInfo, hdr: HdrMode, fps: Int): Boolean {
         val caps = capabilities(cam)
         val bps = targetBitrate(q.w, q.h, fps, hdr.key != "sdr", choice.bitrate)
@@ -225,7 +286,16 @@ class MainActivity : AppCompatActivity() {
             .setMirrorMode(MirrorMode.MIRROR_MODE_OFF)
             .apply { if (stab) setVideoStabilizationEnabled(true) }
             .build()
-        val preview = Preview.Builder().build().also { it.surfaceProvider = b.preview.surfaceProvider }
+        val previewBuilder = Preview.Builder()
+        Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                isoNow = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+                shutterNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                val now = System.currentTimeMillis()
+                if (now - lastReadout > 250) { lastReadout = now; ui.post { refreshReadout() } }
+            }
+        })
+        val preview = previewBuilder.build().also { it.surfaceProvider = b.preview.surfaceProvider }
         return try {
             p.unbindAll()
             camera = p.bindToLifecycle(this, cam.info.cameraSelector, preview, vc)
@@ -235,6 +305,14 @@ class MainActivity : AppCompatActivity() {
             val h = res?.let { min(it.width, it.height) } ?: q.h
             active = Active(cam, q, hdr, fps, w, h, bps, stab)
             focusLocked = false
+            readSensorRanges(cam)
+            b.overlay.videoW = w; b.overlay.videoH = h; b.overlay.invalidate()
+            camera?.cameraInfo?.zoomState?.removeObservers(this)
+            camera?.cameraInfo?.zoomState?.observe(this) { z ->
+                b.zoom.label = String.format(Locale.US, "%.1f×", z.zoomRatio)
+                b.zoom.value = z.linearZoom
+            }
+            applyControls()
             refreshHud()
             true
         } catch (e: Exception) {
@@ -295,6 +373,7 @@ class MainActivity : AppCompatActivity() {
                 if (ev.hasError() && ev.error != VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE) {
                     toast("Recording stopped: ${ev.cause?.message ?: "error ${ev.error}"}", long = true)
                 } else {
+                    Clips.add(this, ev.outputResults.outputUri, active?.summary ?: "CLIP")
                     toast("Saved to Movies › SI Camera")
                 }
                 refreshStorage()
@@ -306,6 +385,8 @@ class MainActivity : AppCompatActivity() {
     private fun setControlsEnabled(on: Boolean) {
         b.settings.isEnabled = on
         b.settings.alpha = if (on) 1f else 0.4f
+        b.clips.isEnabled = on
+        b.clips.alpha = if (on) 1f else 0.4f
         for (i in 0 until b.lenses.childCount) b.lenses.getChildAt(i).isEnabled = on
     }
 
@@ -398,6 +479,154 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------------------------------------------------------------- Live controls
+
+    private fun setupControls() {
+        expMode = runCatching { ExpMode.valueOf(prefs.getString("exp", "AUTO")!!) }.getOrDefault(ExpMode.AUTO)
+        wb = runCatching { Wb.valueOf(prefs.getString("wb", "AUTO")!!) }.getOrDefault(Wb.AUTO)
+        b.overlay.center = prefs.getBoolean("ovCenter", true)
+        b.overlay.thirds = prefs.getBoolean("ovThirds", true)
+        b.overlay.safe = prefs.getBoolean("ovSafe", false)
+        b.overlay.level = prefs.getBoolean("ovLevel", true)
+
+        b.exposure.vertical = true
+        b.exposure.onChange = { v -> expValue = v; applyControls() }
+        b.exposure.onReset = { expValue = 0.5f; b.exposure.value = 0.5f; applyControls() }
+        b.zoom.vertical = false
+        b.zoom.onChange = { v -> camera?.cameraControl?.setLinearZoom(v) }
+        b.zoom.onReset = { camera?.cameraControl?.setZoomRatio(1f) }
+
+        b.expMode.setOnClickListener {
+            val modes = ExpMode.entries
+            AlertDialog.Builder(this).setTitle("Exposure")
+                .setSingleChoiceItems(modes.map { it.label }.toTypedArray(), modes.indexOf(expMode)) { d, i ->
+                    d.dismiss()
+                    if (modes[i] != ExpMode.AUTO && !manualSensor) { toast("This camera doesn't allow manual ISO and shutter."); return@setSingleChoiceItems }
+                    setExpMode(modes[i])
+                }.show()
+        }
+        b.wbMode.setOnClickListener {
+            val all = Wb.entries
+            AlertDialog.Builder(this).setTitle("White balance")
+                .setSingleChoiceItems(all.map { it.label }.toTypedArray(), all.indexOf(wb)) { d, i ->
+                    d.dismiss(); wb = all[i]; prefs.edit().putString("wb", wb.name).apply(); applyControls()
+                }.show()
+        }
+        b.guides.setOnClickListener { v ->
+            val m = PopupMenu(this, v)
+            val items = listOf("Centre mark" to "ovCenter", "Rule of thirds" to "ovThirds", "Safe areas" to "ovSafe", "Level" to "ovLevel")
+            items.forEachIndexed { i, (label, key) ->
+                m.menu.add(0, i, i, label).apply { isCheckable = true; isChecked = prefs.getBoolean(key, key != "ovSafe") }
+            }
+            m.setOnMenuItemClickListener { it ->
+                val key = items[it.itemId].second
+                val on = !it.isChecked
+                prefs.edit().putBoolean(key, on).apply()
+                when (key) { "ovCenter" -> b.overlay.center = on; "ovThirds" -> b.overlay.thirds = on; "ovSafe" -> b.overlay.safe = on; else -> b.overlay.level = on }
+                b.overlay.invalidate()
+                true
+            }
+            m.show()
+        }
+        b.clips.setOnClickListener { showClips() }
+        refreshModeChips()
+    }
+
+    private fun setExpMode(m: ExpMode) {
+        // Carry the current brightness into the new mode so the picture doesn't jump.
+        val iso = isoRange; val exp = expRange; val fps = active?.fps ?: 30
+        if (iso != null && exp != null && isoNow > 0 && shutterNs > 0) {
+            val maxExp = minOf(exp.upper, 1_000_000_000L / fps)
+            when (m) {
+                ExpMode.NATIVE -> expValue = logPos(shutterNs.toDouble() * isoNow / iso.lower, exp.lower.toDouble(), maxExp.toDouble())
+                ExpMode.S180 -> expValue = logPos(isoNow.toDouble() * shutterNs / (1e9 / (2 * fps)), iso.lower.toDouble(), iso.upper.toDouble())
+                ExpMode.AUTO -> expValue = 0.5f
+            }
+        } else expValue = 0.5f
+        expMode = m
+        prefs.edit().putString("exp", m.name).apply()
+        b.exposure.value = expValue
+        applyControls()
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun readSensorRanges(cam: Cam) {
+        val c2 = Camera2CameraInfo.from(cam.info)
+        isoRange = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        expRange = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val caps = c2.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+        manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) && isoRange != null && expRange != null
+        if (!manualSensor && expMode != ExpMode.AUTO) { expMode = ExpMode.AUTO; expValue = 0.5f }
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun applyControls() {
+        val cam = camera ?: return
+        val fps = active?.fps ?: 30
+        val o = CaptureRequestOptions.Builder()
+        o.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, wb.mode)
+        o.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, wb == Wb.LOCK)
+        val iso = isoRange; val exp = expRange
+        if (expMode == ExpMode.AUTO || iso == null || exp == null) {
+            o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            val st = cam.cameraInfo.exposureState
+            if (st.isExposureCompensationSupported) {
+                val r = st.exposureCompensationRange
+                cam.cameraControl.setExposureCompensationIndex(Math.round(r.lower + expValue * (r.upper - r.lower)))
+            }
+        } else {
+            val frame = 1_000_000_000L / fps
+            val maxExp = minOf(exp.upper, frame)
+            o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            o.setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION, frame)
+            if (expMode == ExpMode.NATIVE) {
+                o.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso.lower)
+                o.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, logLerp(exp.lower.toDouble(), maxExp.toDouble(), expValue).toLong())
+            } else {
+                val half = (frame / 2).coerceIn(exp.lower, maxExp)
+                o.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, half)
+                o.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, logLerp(iso.lower.toDouble(), iso.upper.toDouble(), expValue).toInt())
+            }
+        }
+        Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(o.build())
+        refreshModeChips()
+        refreshReadout()
+    }
+
+    private fun refreshModeChips() {
+        b.expMode.text = "EXP ${expMode.short}"
+        b.wbMode.text = "WB ${wb.short}"
+        b.exposure.value = expValue
+    }
+
+    private fun refreshReadout() {
+        if (isoNow > 0 && shutterNs > 0) {
+            b.readout.visibility = View.VISIBLE
+            b.readout.text = "ISO $isoNow · 1/${Math.round(1e9 / shutterNs)}"
+        }
+        b.exposure.label = when (expMode) {
+            ExpMode.AUTO -> {
+                val st = camera?.cameraInfo?.exposureState
+                if (st != null && st.isExposureCompensationSupported) {
+                    val ev = st.exposureCompensationIndex * st.exposureCompensationStep.toFloat()
+                    String.format(Locale.US, "EV %+.1f", ev)
+                } else "EV"
+            }
+            ExpMode.NATIVE -> if (shutterNs > 0) "1/${Math.round(1e9 / shutterNs)}" else "SHUTTER"
+            ExpMode.S180 -> "ISO $isoNow"
+        }
+    }
+
+    private fun showClips() {
+        val clips = Clips.list(this)
+        if (clips.isEmpty()) { toast("Clips you record show up here for trimming and looks."); return }
+        val fmt = SimpleDateFormat("d MMM HH:mm", Locale.getDefault())
+        AlertDialog.Builder(this).setTitle("Clips")
+            .setItems(clips.map { "${it.third}\n${fmt.format(Date(it.second))}" }.toTypedArray()) { _, i ->
+                startActivity(Intent(this, ReviewActivity::class.java).setData(clips[i].first))
+            }.show()
+    }
+
     fun toast(msg: String, long: Boolean = false) {
         b.toast.text = msg
         b.toast.visibility = View.VISIBLE
@@ -405,3 +634,9 @@ class MainActivity : AppCompatActivity() {
         ui.postDelayed({ b.toast.visibility = View.GONE }, "toast", if (long) 6000 else 3500)
     }
 }
+
+private fun logPos(v: Double, lo: Double, hi: Double): Float =
+    if (hi <= lo || lo <= 0) 0.5f else ((Math.log(v.coerceIn(lo, hi)) - Math.log(lo)) / (Math.log(hi) - Math.log(lo))).toFloat()
+
+private fun logLerp(lo: Double, hi: Double, t: Float): Double =
+    if (hi <= lo || lo <= 0) lo else Math.exp(Math.log(lo) + t.coerceIn(0f, 1f) * (Math.log(hi) - Math.log(lo)))
