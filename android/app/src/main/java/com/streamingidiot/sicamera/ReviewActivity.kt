@@ -46,6 +46,7 @@ class ReviewActivity : AppCompatActivity() {
     private lateinit var lookRow: LinearLayout
     private var look = Look.NATURAL
     private var sky = false
+    private var skyFrame = SkyFrame.UPRIGHT
     private var durationMs = 0L
     private val ui = Handler(Looper.getMainLooper())
     private var busy = false
@@ -56,6 +57,17 @@ class ReviewActivity : AppCompatActivity() {
         uri = intent.data ?: run { finish(); return }
         look = runCatching { Look.valueOf(intent.getStringExtra("look") ?: "NATURAL") }.getOrDefault(Look.NATURAL)
         sky = intent.getBooleanExtra("sky", false)
+        // The clip's stored shape and rotation tell the sky filter where the top is.
+        runCatching {
+            android.media.MediaMetadataRetriever().apply {
+                setDataSource(this@ReviewActivity, uri)
+                val w = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val h = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                val r = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                skyFrame = SkyFrame(rawRotation = r, turnedRotation = 0, rawLandscape = w > h)
+                release()
+            }
+        }
         player = ExoPlayer.Builder(this).build()
 
         val root = LinearLayout(this).apply {
@@ -205,7 +217,7 @@ class ReviewActivity : AppCompatActivity() {
     private val gradeName get() = look.label + if (sky) " + Sky" else ""
 
     private fun applyPreviewLook() {
-        player.setVideoEffects(if (graded) listOf(LookEffect(look, sky)) else emptyList())
+        player.setVideoEffects(if (graded) listOf(LookEffect(look, sky, skyFrame)) else emptyList())
     }
 
     private fun progressDialog(title: String): Pair<AlertDialog, TextView> {
@@ -237,7 +249,7 @@ class ReviewActivity : AppCompatActivity() {
                 .setEndPositionMs(range.values[1].toLong())
                 .build()
         ).build()
-        val effects = if (!graded) Effects.EMPTY else Effects(emptyList(), listOf(LookEffect(look, sky)))
+        val effects = if (!graded) Effects.EMPTY else Effects(emptyList(), listOf(LookEffect(look, sky, skyFrame)))
         val edited = EditedMediaItem.Builder(item).setEffects(effects).build()
         val out = File(cacheDir, "export.mp4").also { it.delete() }
         val transformer = Transformer.Builder(this)

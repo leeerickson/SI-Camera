@@ -16,16 +16,36 @@ enum class Look(val label: String, val blurb: String) {
     NATURAL("Natural", "Clean, as shot"),
     CRISP("Crisp", "Clear, punchy and colourful"),
     FILM("Film", "Soft, buttery texture, long roll-off, creamy skin (ARRI spirit)"),
-    POLAROID("Polaroid '80s", "Faded print: soft, muted, creamy highlights, teal shadows"),
+    POLAROID("Polaroid '80s", "Old instant print: amber, teal blacks, cyan skies"),
+}
+
+/**
+ * Which way is up in the frames the effect sees, for the graduated sky filter. Frames may
+ * arrive as stored (raw, still needing [rawRotation] degrees clockwise to stand upright) or
+ * already turned by the pipeline (then needing [turnedRotation]). The frame's shape tells
+ * which: raw frames are landscape exactly when [rawLandscape]. The camera updates the
+ * rotations as the phone turns.
+ */
+class SkyFrame(@Volatile var rawRotation: Int, @Volatile var turnedRotation: Int, val rawLandscape: Boolean) {
+    fun up(frameW: Int, frameH: Int): FloatArray {
+        val r = if ((frameW > frameH) == rawLandscape) rawRotation else turnedRotation
+        return when (((r % 360) + 360) % 360) {
+            90 -> floatArrayOf(-1f, 0f)    // the frame's left edge is the top of the world
+            180 -> floatArrayOf(0f, -1f)
+            270 -> floatArrayOf(1f, 0f)
+            else -> floatArrayOf(0f, 1f)
+        }
+    }
+    companion object { val UPRIGHT = SkyFrame(0, 0, true) }
 }
 
 /** Media3 effect that runs a look on every frame, for preview (ExoPlayer) and export (Transformer). */
-class LookEffect(private val look: Look, private val sky: Boolean = false) : GlEffect {
-    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = LookShaderProgram(look, sky, useHdr)
+class LookEffect(private val look: Look, private val sky: Boolean = false, private val frame: SkyFrame = SkyFrame.UPRIGHT) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = LookShaderProgram(look, sky, frame, useHdr)
     override fun isNoOp(inputWidth: Int, inputHeight: Int) = look == Look.NATURAL && !sky
 }
 
-private class LookShaderProgram(private val look: Look, private val sky: Boolean, private val hdr: Boolean) :
+private class LookShaderProgram(private val look: Look, private val sky: Boolean, private val frame: SkyFrame, private val hdr: Boolean) :
     BaseGlShaderProgram(/* useHighPrecisionColorComponents= */ hdr, /* texturePoolCapacity= */ 1) {
 
     private val program = GlProgram(VERTEX, FRAGMENT).apply {
@@ -34,8 +54,10 @@ private class LookShaderProgram(private val look: Look, private val sky: Boolean
 
     private var texel = floatArrayOf(0f, 0f)
     private var scale = 1f
+    private var w = 1; private var h = 1
 
     override fun configure(inputWidth: Int, inputHeight: Int): Size {
+        w = inputWidth; h = inputHeight
         texel = floatArrayOf(1f / inputWidth, 1f / inputHeight)
         scale = minOf(inputWidth, inputHeight) / 1080f   // softening radius follows the resolution
         return Size(inputWidth, inputHeight)
@@ -49,6 +71,7 @@ private class LookShaderProgram(private val look: Look, private val sky: Boolean
         program.setIntUniform("uSky", if (sky) 1 else 0)
         program.setFloatsUniform("uTexel", texel)
         program.setFloatUniform("uScale", scale)
+        program.setFloatsUniform("uUp", frame.up(w, h))
         program.bindAttributesAndUniforms()
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
@@ -78,6 +101,7 @@ uniform int uHdr;
 uniform int uSky;
 uniform vec2 uTexel;
 uniform float uScale;
+uniform vec2 uUp;
 in vec2 vTexSamplingCoord;
 out vec4 outColor;
 
@@ -112,10 +136,12 @@ vec3 vibrance(vec3 x, float k) {
   return saturate3(x, 1.0 + k * (1.0 - s));
 }
 
+// Sky filter at full strength (about a stop of ND plus deeper blue); grade() fades it in as
+// a graduated filter over the top of the frame, like a soft grad ND plus a polariser.
 vec3 skyFilter(vec3 x) {
   float s = stops(luma(x));
   float blue = clamp((x.b - max(x.r, x.g * 0.92)) / max(x.b, 1e-6) * 3.0, 0.0, 1.0);
-  float pull = 0.7 * smoothstep(0.5, 3.5, s) + 0.5 * blue * smoothstep(-0.5, 1.5, s);
+  float pull = 1.0 + 0.5 * smoothstep(0.5, 3.5, s);
   x *= exp2(-pull);
   float m = blue * smoothstep(-1.0, 1.0, s);
   x = mix(x, saturate3(x, 1.3), m);
@@ -123,7 +149,6 @@ vec3 skyFilter(vec3 x) {
 }
 
 vec3 applyLook(vec3 x) {
-  if (uSky == 1) x = skyFilter(x);
   if (uLook == 1) {          // Crisp
     x = contrast(x, 1.14); x = vibrance(x, 0.16); x = saturate3(x, 1.03);
   } else if (uLook == 2) {   // Film
@@ -140,16 +165,29 @@ vec3 applyLook(vec3 x) {
     x += vec3(0.0025);
   } else if (uLook == 3) {   // Polaroid '80s
     x = contrast(x, 0.85); x = shoulder(x, 1.0, 1.6);
+    vec3 o = x;   // instant-film dyes: blue skies go cyan, greens olive, reds orange
+    x.g += 0.35 * max(0.0, o.b - max(o.r, o.g));
+    x.r += 0.25 * max(0.0, o.g - max(o.r, o.b));
+    x.g += 0.10 * max(0.0, o.r - max(o.g, o.b));
     float s = stops(luma(x));
-    float hl = clamp((s + 0.5) / 2.5, 0.0, 1.0);
+    float hl = clamp((s + 1.0) / 3.0, 0.0, 1.0);
     float sh = clamp((-0.5 - s) / 3.0, 0.0, 1.0);
-    x *= vec3(1.0 + 0.10 * hl - 0.06 * sh, 1.0 + 0.08 * hl + 0.03 * sh, 1.0 - 0.18 * hl + 0.08 * sh);
-    x = saturate3(x, 0.72);
-    float y = luma(x);
-    x.r += 0.12 * max(0.0, x.r - y);
-    x = x * 0.9 + vec3(0.016);
+    x *= vec3(1.10 + 0.06 * hl - 0.14 * sh, 1.02 + 0.05 * hl + 0.03 * sh, 0.80 - 0.10 * hl + 0.16 * sh);
+    x = saturate3(x, 0.78);
+    x = x * 0.88 + vec3(0.014, 0.022, 0.024);
   }
   return max(x, vec3(0.0));
+}
+
+// Graduated sky: full over the top 15% of the frame, fading to none 45% down.
+vec3 grade(vec3 x) {
+  vec3 g = applyLook(x);
+  if (uSky == 1) {
+    float t = dot(vTexSamplingCoord - 0.5, uUp) + 0.5;   // 0 at the bottom, 1 at the top
+    float amt = smoothstep(0.55, 0.85, t);
+    if (amt > 0.001) g = mix(g, applyLook(skyFilter(x)), amt);
+  }
+  return g;
 }
 
 // Film texture: takes the edge off phone sharpening (a soft Gaussian mixed back in, not a
@@ -187,12 +225,12 @@ void main() {
     float yd = max(luma(d), 1e-6);
     vec3 scene = d * (pow(yd, 1.0 / 1.2) / yd);
     vec3 x = scene * (0.18 / GREY);
-    vec3 so = applyLook(x) * GREY / 0.18;
+    vec3 so = grade(x) * GREY / 0.18;
     float ys = max(luma(so), 1e-6);
     o = so * pow(ys, 0.2);
   } else {
     vec3 x = pow(clamp(c.rgb, 0.0, 1.0), vec3(2.4));
-    o = pow(clamp(applyLook(x), 0.0, 1.0), vec3(1.0 / 2.4));
+    o = pow(clamp(grade(x), 0.0, 1.0), vec3(1.0 / 2.4));
   }
   outColor = vec4(o, c.a);
 }

@@ -107,6 +107,9 @@ class MainActivity : AppCompatActivity() {
     // Live look on the viewfinder (and optionally baked into the recording).
     private var liveLook = Look.NATURAL
     private var sky = false
+    /** Where "up" is for the live graduated sky filter; kept current as the phone turns. */
+    private val skyFrame = SkyFrame(rawRotation = 90, turnedRotation = 0, rawLandscape = true)
+    private var deviceDeg = 0
     private var bakeLook = false
     private var lookEffect: Media3Effect? = null
     private var lookUnavailable = false
@@ -164,6 +167,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 // Recorded files carry the phone's orientation, so landscape clips play landscape.
                 if (recording == null) videoCapture?.targetRotation = rot
+                deviceDeg = rot * 90
+                updateSkyFrame()
             }
         }
     }
@@ -398,6 +403,7 @@ class MainActivity : AppCompatActivity() {
             active = Active(cam, q, hdr, fps, w, h, bps, stab)
             focusLocked = false
             readSensorRanges(cam)
+            updateSkyFrame()
             b.overlay.videoW = w; b.overlay.videoH = h; b.overlay.invalidate()
             camera?.cameraInfo?.zoomState?.removeObservers(this)
             camera?.cameraInfo?.zoomState?.observe(this) { z ->
@@ -720,13 +726,22 @@ class MainActivity : AppCompatActivity() {
 
     private val graded get() = liveLook != Look.NATURAL || sky
 
+    /** Camera buffers come in the sensor's orientation; the screen is portrait. */
+    private fun updateSkyFrame() {
+        val info = camera?.cameraInfo ?: return
+        val sensor = info.sensorRotationDegrees
+        val front = info.lensFacing == CameraSelector.LENS_FACING_FRONT
+        skyFrame.rawRotation = if (front) (sensor + deviceDeg) % 360 else (sensor - deviceDeg + 360) % 360
+        skyFrame.turnedRotation = (360 - deviceDeg) % 360
+    }
+
     private fun makeLookEffect(): Media3Effect? {
         if (!graded) return null
         val targets = if (bakeLook) CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE else CameraEffect.PREVIEW
         return Media3Effect(this, targets, ContextCompat.getMainExecutor(this)) { t ->
             lookUnavailable = true; refreshModeChips()
             toast("Live look stopped: ${t.message}", long = true)
-        }.also { it.setEffects(listOf(LookEffect(liveLook, sky))) }
+        }.also { it.setEffects(listOf(LookEffect(liveLook, sky, skyFrame))) }
     }
 
     private fun setSky(on: Boolean) = setGrade(liveLook, bakeLook, on)
@@ -738,7 +753,7 @@ class MainActivity : AppCompatActivity() {
         liveLook = look; bakeLook = bake; sky = skyOn
         val rebind = bakeChanged || wasGraded != graded || (graded && lookEffect == null)
         prefs.edit().putString("look", look.name).putBoolean("bakeLook", bake).putBoolean("sky", skyOn).apply()
-        if (rebind) bindBest() else lookEffect?.setEffects(listOf(LookEffect(look, skyOn)))
+        if (rebind) bindBest() else lookEffect?.setEffects(listOf(LookEffect(look, skyOn, skyFrame)))
         refreshModeChips()
         refreshHud()
         if (lookUnavailable && graded) toast("Showing this look live would lower the resolution, so the preview stays clean at full quality. The look is still applied when you export from Clips.", long = true)

@@ -46,7 +46,7 @@ enum Look: String, CaseIterable, Identifiable {
         case .natural: return "Clean, as shot"
         case .crisp: return "Clear, punchy and colourful"
         case .film: return "Soft, buttery texture and contrast, long highlight roll-off and creamy skin, in the spirit of ARRI's K1S1 look"
-        case .polaroid: return "Faded blacks, warm highlights and cool shadows of 1980s instant film"
+        case .polaroid: return "An old instant print: warm amber colour, teal-tinted faded blacks, cyan skies and orange reds"
         }
     }
 
@@ -82,15 +82,18 @@ enum Look: String, CaseIterable, Identifiable {
         case .polaroid:
             x = contrast(x, 0.85)
             x = shoulder(x, knee: 1.0, range: 1.6)
+            // Instant-film dyes: blue skies go cyan, greens go olive, reds go orange.
+            let o = x
+            x.y += 0.35 * max(0, o.z - max(o.x, o.y))
+            x.x += 0.25 * max(0, o.y - max(o.x, o.z))
+            x.y += 0.10 * max(0, o.x - max(o.y, o.z))
             let s = stops(luma(x))
-            let hl = clamp01((s + 0.5) / 2.5)
+            let hl = clamp01((s + 1.0) / 3.0)
             let sh = clamp01((-0.5 - s) / 3.0)
-            // Creamy yellow highlights, teal shadows.
-            x *= SIMD3(1 + 0.10 * hl - 0.06 * sh, 1 + 0.08 * hl + 0.03 * sh, 1 - 0.18 * hl + 0.08 * sh)
-            x = saturate(x, 0.72)
-            let y = luma(x)
-            x.x += 0.12 * max(0, x.x - y)   // reds still pop
-            x = x * 0.9 + SIMD3(repeating: 0.016)   // faded print blacks
+            // Warm amber body, creamy highlights, teal-green shadows.
+            x *= SIMD3(1.10 + 0.06 * hl - 0.14 * sh, 1.02 + 0.05 * hl + 0.03 * sh, 0.80 - 0.10 * hl + 0.16 * sh)
+            x = saturate(x, 0.78)
+            x = x * 0.88 + SIMD3(0.014, 0.022, 0.024)   // faded, teal-tinted print blacks
         }
         return simd_max(x, SIMD3(repeating: 0))
     }
@@ -147,14 +150,14 @@ enum Look: String, CaseIterable, Identifiable {
     }
 }
 
-/// Sky filter, used with any look: pulls bright highlights down up to about a stop and a
-/// half (most on bright blue), then deepens the blue, like a soft grad plus a polariser.
-/// It works on colour and brightness, not position, so it follows the sky in any framing.
+/// Sky filter at full strength: about a stop of ND (a bit more on bright highlights) and a
+/// deeper blue. It's applied as a graduated filter: full over the top of the frame, fading
+/// out by just below the top third (see skyAmount), like a soft grad ND plus a polariser.
 func skyFilter(_ c: SIMD3<Double>) -> SIMD3<Double> {
     var x = c
     let s = stops(luma(x))
     let blue = clamp01((x.z - max(x.x, x.y * 0.92)) / max(x.z, 1e-6) * 3)
-    let pull = 0.7 * smooth(0.5, 3.5, s) + 0.5 * blue * smooth(-0.5, 1.5, s)
+    let pull = 1.0 + 0.5 * smooth(0.5, 3.5, s)
     x *= pow(2, -pull)
     let m = blue * smooth(-1.0, 1.0, s)
     x = x * (1 - m) + saturate(x, 1.3) * m
@@ -274,14 +277,33 @@ struct LookRenderer {
 
     func videoComposition(for asset: AVAsset) async throws -> AVVideoComposition? {
         guard !isIdentity else { return nil }
-        let cube = look.cubeData(from: source, hdrOut: hdrOut, sky: sky)
+        let cube = look.cubeData(from: source, hdrOut: hdrOut)
+        let skyCube = sky ? look.cubeData(from: source, hdrOut: hdrOut, sky: true) : nil
         let comp = try await AVVideoComposition.videoComposition(with: asset) { request in
-            let f = CIFilter(name: "CIColorCube")!
-            f.setValue(33, forKey: "inputCubeDimension")
-            f.setValue(cube, forKey: "inputCubeData")
+            let e = request.sourceImage.extent
             let src = look == .film ? LookRenderer.filmTexture(request.sourceImage) : request.sourceImage
-            f.setValue(src, forKey: kCIInputImageKey)
-            let out = f.outputImage?.cropped(to: request.sourceImage.extent) ?? request.sourceImage
+            func graded(_ data: Data) -> CIImage {
+                let f = CIFilter(name: "CIColorCube")!
+                f.setValue(33, forKey: "inputCubeDimension")
+                f.setValue(data, forKey: "inputCubeData")
+                f.setValue(src, forKey: kCIInputImageKey)
+                return f.outputImage?.cropped(to: e) ?? src
+            }
+            var out = graded(cube)
+            if let skyCube {
+                // Graduated sky: full strength over the top 15%, fading to none 45% down
+                // (frames here are already upright; Core Image's y runs bottom to top).
+                let ramp = CIFilter.smoothLinearGradient()
+                ramp.point0 = CGPoint(x: e.midX, y: e.maxY - 0.45 * e.height)
+                ramp.point1 = CGPoint(x: e.midX, y: e.maxY - 0.15 * e.height)
+                ramp.color0 = CIColor(red: 0, green: 0, blue: 0)
+                ramp.color1 = CIColor(red: 1, green: 1, blue: 1)
+                let blend = CIFilter.blendWithMask()
+                blend.inputImage = graded(skyCube)
+                blend.backgroundImage = out
+                blend.maskImage = ramp.outputImage?.cropped(to: e)
+                out = blend.outputImage?.cropped(to: e) ?? out
+            }
             request.finish(with: out, context: LookRenderer.context)
         }
         let m = comp.mutableCopy() as! AVMutableVideoComposition
