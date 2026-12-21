@@ -143,6 +143,7 @@ vec3 skyFilter(vec3 x) {
   float blue = clamp((x.b - max(x.r, x.g * 0.92)) / max(x.b, 1e-6) * 3.0, 0.0, 1.0);
   float pull = 1.0 + 0.5 * smoothstep(0.5, 3.5, s);
   x *= exp2(-pull);
+  x *= vec3(0.92, 0.97, 1.08);   // a hint of deep sky blue (same in Looks.swift)
   float m = blue * smoothstep(-1.0, 1.0, s);
   x = mix(x, saturate3(x, 1.3), m);
   return max(x, vec3(0.0));

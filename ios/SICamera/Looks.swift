@@ -159,6 +159,7 @@ func skyFilter(_ c: SIMD3<Double>) -> SIMD3<Double> {
     let blue = clamp01((x.z - max(x.x, x.y * 0.92)) / max(x.z, 1e-6) * 3)
     let pull = 1.0 + 0.5 * smooth(0.5, 3.5, s)
     x *= pow(2, -pull)
+    x *= SIMD3(0.92, 0.97, 1.08)   // a hint of deep sky blue (same in LookEffect.kt)
     let m = blue * smooth(-1.0, 1.0, s)
     x = x * (1 - m) + saturate(x, 1.3) * m
     return simd_max(x, SIMD3(repeating: 0))
