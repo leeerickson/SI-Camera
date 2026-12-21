@@ -15,7 +15,7 @@ import androidx.media3.effect.GlShaderProgram
 enum class Look(val label: String, val blurb: String) {
     NATURAL("Natural", "Clean, as shot"),
     CRISP("Crisp", "Clear, punchy and colourful"),
-    FILM("Film", "Buttery contrast, long roll-off, creamy skin (ARRI K1S1 spirit)"),
+    FILM("Film", "Soft, buttery texture, long roll-off, creamy skin (ARRI spirit)"),
     POLAROID("Polaroid '80s", "Faded print: soft, muted, creamy highlights, teal shadows"),
 }
 
@@ -32,7 +32,14 @@ private class LookShaderProgram(private val look: Look, private val sky: Boolean
         setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
     }
 
-    override fun configure(inputWidth: Int, inputHeight: Int) = Size(inputWidth, inputHeight)
+    private var texel = floatArrayOf(0f, 0f)
+    private var scale = 1f
+
+    override fun configure(inputWidth: Int, inputHeight: Int): Size {
+        texel = floatArrayOf(1f / inputWidth, 1f / inputHeight)
+        scale = minOf(inputWidth, inputHeight) / 1080f   // softening radius follows the resolution
+        return Size(inputWidth, inputHeight)
+    }
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         program.use()
@@ -40,6 +47,8 @@ private class LookShaderProgram(private val look: Look, private val sky: Boolean
         program.setIntUniform("uLook", look.ordinal)
         program.setIntUniform("uHdr", if (hdr) 1 else 0)
         program.setIntUniform("uSky", if (sky) 1 else 0)
+        program.setFloatsUniform("uTexel", texel)
+        program.setFloatUniform("uScale", scale)
         program.bindAttributesAndUniforms()
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
@@ -67,6 +76,8 @@ uniform sampler2D uTexSampler;
 uniform int uLook;
 uniform int uHdr;
 uniform int uSky;
+uniform vec2 uTexel;
+uniform float uScale;
 in vec2 vTexSamplingCoord;
 out vec4 outColor;
 
@@ -141,8 +152,33 @@ vec3 applyLook(vec3 x) {
   return max(x, vec3(0.0));
 }
 
+// Film texture: takes the edge off phone sharpening (a soft Gaussian mixed back in, not a
+// blur) and adds a faint glow round highlights. Same recipe as Looks.swift's filmTexture.
+float glowKey(vec3 v) {
+  float y = luma(max(v, vec3(0.0)));
+  if (uHdr == 1) y = pow(y, 0.42);    // display light to a signal-like scale
+  return smoothstep(0.70, 1.0, y);
+}
+vec4 filmTexture(vec2 uv, vec4 c) {
+  float sig = 1.5 * uScale;
+  vec3 acc = c.rgb; float wsum = 1.0;
+  vec3 glow = vec3(0.0);
+  for (int k = 0; k < 8; k++) {
+    float a = float(k) * 0.78539816;
+    vec2 d = vec2(cos(a), sin(a)) * uTexel;
+    vec3 s1 = texture(uTexSampler, uv + d * sig).rgb;
+    vec3 s2 = texture(uTexSampler, uv + d * sig * 2.0).rgb;
+    vec3 s3 = texture(uTexSampler, uv + d * sig * 4.0).rgb;
+    acc += s1 * 0.607 + s2 * 0.135; wsum += 0.742;
+    glow += s3 * glowKey(s3);
+  }
+  vec3 soft = mix(c.rgb, acc / wsum, 0.75);
+  return vec4(soft + glow / 8.0 * 0.10, c.a);
+}
+
 void main() {
   vec4 c = texture(uTexSampler, vTexSamplingCoord);
+  if (uLook == 2) c = filmTexture(vTexSamplingCoord, c);
   vec3 o;
   if (uHdr == 1) {
     // Media3 gives display light (HLG with its 1.2 system gamma applied, 1.0 = peak).

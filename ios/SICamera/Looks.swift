@@ -1,5 +1,6 @@
 import Foundation
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import AVFoundation
 
 /// How a clip's pixel values are encoded, which decides how a look reads them.
@@ -44,7 +45,7 @@ enum Look: String, CaseIterable, Identifiable {
         switch self {
         case .natural: return "Clean, as shot"
         case .crisp: return "Clear, punchy and colourful"
-        case .film: return "Soft, buttery contrast, long highlight roll-off and creamy skin, in the spirit of ARRI's K1S1 look"
+        case .film: return "Soft, buttery texture and contrast, long highlight roll-off and creamy skin, in the spirit of ARRI's K1S1 look"
         case .polaroid: return "Faded blacks, warm highlights and cool shadows of 1980s instant film"
         }
     }
@@ -241,6 +242,36 @@ struct LookRenderer {
 
     var isIdentity: Bool { look == .natural && !sky && source != .appleLog }
 
+    /// Film texture: takes the edge off phone sharpening (a soft Gaussian mixed back in at 75%,
+    /// not a blur) and adds a faint glow round highlights. Same recipe as the Android shader.
+    static func filmTexture(_ img: CIImage) -> CIImage {
+        let e = img.extent
+        let s = Float(min(e.width, e.height) / 1080)
+        let clamped = img.clampedToExtent()
+        let blur = clamped.applyingGaussianBlur(sigma: Double(1.7 * s)).cropped(to: e)
+        let mix = CIFilter.dissolveTransition()
+        mix.inputImage = img; mix.targetImage = blur; mix.time = 0.75
+        guard let soft = mix.outputImage else { return img }
+        // Glow key: luma ramped from 0.70 to 1.0 of the signal.
+        let key = CIFilter.colorMatrix()
+        let l = CIVector(x: 0.2627 / 0.3, y: 0.6780 / 0.3, z: 0.0593 / 0.3, w: 0)
+        key.inputImage = clamped; key.rVector = l; key.gVector = l; key.bVector = l
+        key.aVector = CIVector(x: 0, y: 0, z: 0, w: 1); key.biasVector = CIVector(x: -0.7 / 0.3, y: -0.7 / 0.3, z: -0.7 / 0.3, w: 0)
+        let clampKey = CIFilter.colorClamp()
+        clampKey.inputImage = key.outputImage
+        clampKey.minComponents = CIVector(x: 0, y: 0, z: 0, w: 1); clampKey.maxComponents = CIVector(x: 1, y: 1, z: 1, w: 1)
+        let bright = CIFilter.multiplyCompositing()
+        bright.inputImage = clampKey.outputImage; bright.backgroundImage = clamped
+        guard let b = bright.outputImage else { return soft }
+        let glow = CIFilter.colorMatrix()
+        glow.inputImage = b.applyingGaussianBlur(sigma: Double(6 * s))
+        glow.rVector = CIVector(x: 0.10, y: 0, z: 0, w: 0); glow.gVector = CIVector(x: 0, y: 0.10, z: 0, w: 0)
+        glow.bVector = CIVector(x: 0, y: 0, z: 0.10, w: 0); glow.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+        let add = CIFilter.additionCompositing()
+        add.inputImage = glow.outputImage; add.backgroundImage = soft
+        return add.outputImage?.cropped(to: e) ?? soft
+    }
+
     func videoComposition(for asset: AVAsset) async throws -> AVVideoComposition? {
         guard !isIdentity else { return nil }
         let cube = look.cubeData(from: source, hdrOut: hdrOut, sky: sky)
@@ -248,7 +279,8 @@ struct LookRenderer {
             let f = CIFilter(name: "CIColorCube")!
             f.setValue(33, forKey: "inputCubeDimension")
             f.setValue(cube, forKey: "inputCubeData")
-            f.setValue(request.sourceImage, forKey: kCIInputImageKey)
+            let src = look == .film ? LookRenderer.filmTexture(request.sourceImage) : request.sourceImage
+            f.setValue(src, forKey: kCIInputImageKey)
             let out = f.outputImage?.cropped(to: request.sourceImage.extent) ?? request.sourceImage
             request.finish(with: out, context: LookRenderer.context)
         }
