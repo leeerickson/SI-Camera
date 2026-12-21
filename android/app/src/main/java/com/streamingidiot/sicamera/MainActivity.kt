@@ -109,6 +109,14 @@ class MainActivity : AppCompatActivity() {
     private var sky = false
     private var hiRes: HiResRecorder? = null
     private var hiResTick: Runnable? = null
+    private val mic = MicMeter { db -> b.vu.push(db) }
+
+    /** Meters the mic whenever nothing is recording (a recorder then meters itself). */
+    private fun startMic() {
+        if (recording != null || hiRes?.recording == true) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        mic.start()
+    }
     /** Where "up" is for the live graduated sky filter; kept current as the phone turns. */
     private val skyFrame = SkyFrame(rawRotation = 90, turnedRotation = 0, rawLandscape = true)
     private var deviceDeg = 0
@@ -154,6 +162,7 @@ class MainActivity : AppCompatActivity() {
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res[Manifest.permission.CAMERA] == true) startCamera()
+        startMic()
         else toast("SI Camera needs the camera. Allow it in Settings › Apps › SI Camera.", long = true)
     }
 
@@ -249,6 +258,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (choice.quality == Q8K.name && hiRes == null && provider != null) bindBest()
+        startMic()
         orientation.enable()
         sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { sensors?.registerListener(gravity, it, SensorManager.SENSOR_DELAY_UI) }
     }
@@ -256,6 +266,7 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
         orientation.disable()
         sensors?.unregisterListener(gravity)
+        mic.stop()
         recording?.stop()
         if (hiRes != null) { if (hiRes!!.recording) hiResStopped(); stop8K() }
     }
@@ -423,8 +434,8 @@ class MainActivity : AppCompatActivity() {
                 val h = hiRes ?: return
                 val s = h.elapsedMs / 1000
                 b.timer.text = String.format(Locale.US, "● REC  %02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
-                b.audioMeter.progress = (h.amplitude * 100 / 32767).coerceIn(0, 100)
-                ui.postDelayed(this, 250)
+                b.vu.push(MicMeter.dbfs(h.amplitude / 32767f))
+                ui.postDelayed(this, 100)
             }
         }
         hiResTick = tick
@@ -440,6 +451,7 @@ class MainActivity : AppCompatActivity() {
         b.timer.text = "00:00:00"
         b.audioMeter.progress = 0
         setControlsEnabled(true)
+        ui.postDelayed({ startMic() }, 600)   // let the 8K recorder let go of the mic first
     }
 
     private data class Attempt(val q: QualityInfo, val hdr: HdrMode, val fps: Int, val stab: Boolean)
@@ -548,11 +560,12 @@ class MainActivity : AppCompatActivity() {
     private fun toggleRecording() {
         hiRes?.let { h ->
             if (h.recording) { h.stopRecording(); hiResStopped() }
-            else { h.startRecording(clipRotation(active?.cam?.id ?: "0")); hiResStarted() }
+            else { mic.stop(); h.startRecording(clipRotation(active?.cam?.id ?: "0")); hiResStarted() }
             return
         }
         recording?.let { it.stop(); return }
         val vc = videoCapture ?: return
+        mic.stop()   // hand the microphone to the recorder
         val name = "SI_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
@@ -581,7 +594,7 @@ class MainActivity : AppCompatActivity() {
                 val s = TimeUnit.NANOSECONDS.toSeconds(ev.recordingStats.recordedDurationNanos)
                 b.timer.text = String.format(Locale.US, "● REC  %02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
                 val amp = ev.recordingStats.audioStats.audioAmplitude
-                b.audioMeter.progress = (amp * 100).toInt().coerceIn(0, 100)
+                b.vu.push(MicMeter.dbfs(amp.toFloat()))
             }
             is VideoRecordEvent.Finalize -> {
                 recording = null
@@ -592,6 +605,7 @@ class MainActivity : AppCompatActivity() {
                 b.timer.text = "00:00:00"
                 b.audioMeter.progress = 0
                 setControlsEnabled(true)
+                startMic()
                 if (ev.hasError() && ev.error != VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE) {
                     toast("Recording stopped: ${ev.cause?.message ?: "error ${ev.error}"}", long = true)
                 } else {

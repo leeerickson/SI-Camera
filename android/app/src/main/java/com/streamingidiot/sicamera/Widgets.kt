@@ -136,3 +136,61 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         }
     }
 }
+
+
+/**
+ * Small horizontal VU meter: -48 to 0 dBFS in segments (green, then amber from -18, red from
+ * -6), meter-style ballistics (fast rise, 24 dB/s fall), a peak tick held for 1.5 s, and the
+ * held peak as a number. Clipping (0 dBFS) lights the number red.
+ */
+class VuMeter @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
+    private val dp = resources.displayMetrics.density
+    private var level = -100f
+    private var peak = -100f
+    private var peakAt = 0L
+    private var lastFrame = 0L
+    private var target = -100f
+    private val seg = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 9.5f * dp; typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+        textAlign = Paint.Align.RIGHT
+    }
+    private val cap = Paint(text).apply { textAlign = Paint.Align.LEFT; color = 0xFFA9A5C4.toInt() }
+
+    /** Feed the latest block's peak level in dBFS (any thread). */
+    fun push(dbfs: Float) {
+        target = dbfs
+        postInvalidateOnAnimation()
+    }
+
+    fun reset() { target = -100f; level = -100f; peak = -100f; postInvalidate() }
+
+    override fun onDraw(c: Canvas) {
+        val now = System.currentTimeMillis()
+        val dt = if (lastFrame == 0L) 0f else (now - lastFrame) / 1000f
+        lastFrame = now
+        level = if (target > level) target else maxOf(target, level - 24f * dt)
+        if (level >= peak || now - peakAt > 1500) { peak = level; peakAt = now }
+
+        val capW = 24 * dp; val numW = 30 * dp
+        c.drawText("AUD", 0f, height / 2f + 3.5f * dp, cap)
+        val left = capW; val right = width - numW
+        val n = 32; val gap = 1.5f * dp
+        val w = (right - left - gap * (n - 1)) / n
+        val barH = 6 * dp; val top = (height - barH) / 2
+        fun pos(db: Float) = ((db + 48f) / 48f).coerceIn(0f, 1f)
+        val lit = pos(level) * n
+        val pk = (pos(peak) * n).toInt().coerceAtMost(n - 1)
+        for (i in 0 until n) {
+            val db = -48f + 48f * (i + 0.5f) / n
+            val on = i < lit
+            val col = when { db >= -6f -> 0xFFFF4D6A.toInt(); db >= -18f -> 0xFFF4C66E.toInt(); else -> 0xFF5CF2A6.toInt() }
+            seg.color = if (on || (i == pk && peak > -48f)) col else 0x33FFFFFF
+            val x = left + i * (w + gap)
+            c.drawRoundRect(RectF(x, top, x + w, top + barH), dp, dp, seg)
+        }
+        text.color = when { peak >= -0.5f -> 0xFFFF4D6A.toInt(); peak >= -6f -> 0xFFF4C66E.toInt(); else -> 0xFFFFFFFF.toInt() }
+        c.drawText(if (peak <= -48f) "-∞" else String.format(java.util.Locale.US, "%.0f", peak), width.toFloat(), height / 2f + 3.5f * dp, text)
+        if (level > -100f || peak > -100f) postInvalidateOnAnimation()
+    }
+}
