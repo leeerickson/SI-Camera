@@ -575,7 +575,7 @@ class MainActivity : AppCompatActivity() {
         })
         val preview = previewBuilder.build().also {
             it.surfaceProvider = b.preview.surfaceProvider
-            @Suppress("DEPRECATION") it.targetRotation = windowManager.defaultDisplay.rotation
+            it.targetRotation = dispDeg / 90
         }
         previewUseCase = preview
         fun bindWith(effect: Media3Effect?) {
@@ -1138,7 +1138,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        @Suppress("DEPRECATION") previewUseCase?.targetRotation = windowManager.defaultDisplay.rotation
+        previewUseCase?.targetRotation = dispDeg / 90
         applyOrientationLayout()
         updateSkyFrame()
         if (assists.desqueeze > 1f) applyDesqueeze()
