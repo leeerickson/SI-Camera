@@ -22,6 +22,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.DefaultEncoderFactory
@@ -51,6 +54,11 @@ class ReviewActivity : AppCompatActivity() {
     private var durationMs = 0L
     private val ui = Handler(Looper.getMainLooper())
     private var busy = false
+    private lateinit var soundRow: LinearLayout
+    private val prefs by lazy { getSharedPreferences("controls", MODE_PRIVATE) }
+    private var fixer = FixerPreset.OFF
+    /** The Audio Fixer in the player, so a preset can be heard before exporting. */
+    private val previewFixer = FixerAudioProcessor(FixerPreset.OFF)
     private val dp by lazy { resources.displayMetrics.density }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,7 +77,13 @@ class ReviewActivity : AppCompatActivity() {
                 release()
             }
         }
-        player = ExoPlayer.Builder(this).build()
+        fixer = FixerPreset.named(prefs.getString("fixer", null))
+        previewFixer.preset = fixer
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(previewFixer)).build()
+        }
+        player = ExoPlayer.Builder(this, renderers).build()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -105,12 +119,20 @@ class ReviewActivity : AppCompatActivity() {
         root.addView(HorizontalScrollView(this).apply { addView(lookRow); isHorizontalScrollBarEnabled = false })
         drawLooks()
 
+        root.addView(TextView(this).apply {
+            text = "SOUND · SI AUDIO FIXER"; setTextColor(getColor(R.color.cyan)); textSize = 12f; typeface = SiType.title(this@ReviewActivity)
+            letterSpacing = 0.12f; setPadding(0, px(12), 0, px(6))
+        })
+        soundRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(HorizontalScrollView(this).apply { addView(soundRow); isHorizontalScrollBarEnabled = false })
+        drawSound()
+
         root.addView(button("SAVE TRIM (NO QUALITY LOSS)", primary = true) { saveTrim() },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(16) })
-        root.addView(button("EXPORT WITH LOOK (10-BIT HDR HEVC)", primary = false) { exportLook() },
+        root.addView(button("EXPORT LOOK + SOUND (10-BIT HDR HEVC)", primary = false) { exportLook() },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(10) })
         root.addView(TextView(this).apply {
-            text = "Trims copy the original frames, starting at the keyframe at or before the trim point. A look needs a new encode, made at a high bitrate and kept in HDR."
+            text = "Trims copy the original frames, starting at the keyframe at or before the trim point. A look needs a new encode, made at a high bitrate and kept in HDR. The sound preset plays live here and goes into the export; the original clip is never changed."
             setTextColor(getColor(R.color.value)); textSize = 11f; gravity = Gravity.CENTER; setPadding(0, px(8), 0, 0)
         })
         setContentView(root)
@@ -214,8 +236,34 @@ class ReviewActivity : AppCompatActivity() {
         lookRow.addView(card, LinearLayout.LayoutParams(px(160), px(70)).apply { marginEnd = px(8) })
     }
 
+    private fun drawSound() {
+        soundRow.removeAllViews()
+        for (p in FixerPreset.ALL) {
+            val on = p == fixer
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(if (on) R.drawable.card_on else R.drawable.card_off)
+                setPadding(px(10), px(8), px(10), px(8))
+                setOnClickListener {
+                    fixer = p; previewFixer.preset = p
+                    prefs.edit().putString("fixer", p.name).apply()
+                    drawSound()
+                }
+            }
+            card.addView(TextView(this).apply {
+                text = p.name; textSize = 14f; typeface = SiType.semi(this@ReviewActivity)
+                setTextColor(getColor(if (on) R.color.navy_text else R.color.label))
+            })
+            card.addView(TextView(this).apply {
+                text = p.about; textSize = 11f; maxLines = 2
+                setTextColor(if (on) 0xCC14183C.toInt() else getColor(R.color.value))
+            })
+            soundRow.addView(card, LinearLayout.LayoutParams(px(150), px(64)).apply { marginEnd = px(8) })
+        }
+    }
+
     private val graded get() = look != Look.NATURAL || sky
-    private val gradeName get() = look.label + if (sky) " + Sky" else ""
+    private val gradeName get() = listOfNotNull(look.label + if (sky) " + Sky" else "", fixer.name.takeIf { !fixer.off }).joinToString(" + ")
 
     private fun applyPreviewLook() {
         player.setVideoEffects(if (graded) listOf(LookEffect(look, sky, skyFrame)) else emptyList())
@@ -250,7 +298,8 @@ class ReviewActivity : AppCompatActivity() {
                 .setEndPositionMs(range.values[1].toLong())
                 .build()
         ).build()
-        val effects = if (!graded) Effects.EMPTY else Effects(emptyList(), listOf(LookEffect(look, sky, skyFrame)))
+        val audio = if (fixer.off) emptyList() else listOf(FixerAudioProcessor(fixer))
+        val effects = Effects(audio, if (graded) listOf(LookEffect(look, sky, skyFrame)) else emptyList())
         val edited = EditedMediaItem.Builder(item).setEffects(effects).build()
         val out = File(cacheDir, "export.mp4").also { it.delete() }
         val transformer = Transformer.Builder(this)
@@ -263,7 +312,7 @@ class ReviewActivity : AppCompatActivity() {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     d.dismiss(); busy = false
-                    runCatching { Trimmer.importFile(this@ReviewActivity, out, look.name.lowercase() + if (sky) "-sky" else "") }
+                    runCatching { Trimmer.importFile(this@ReviewActivity, out, look.name.lowercase() + (if (sky) "-sky" else "") + (if (fixer.off) "" else "-fixed")) }
                         .onSuccess { u -> Clips.add(this@ReviewActivity, u, gradeName.uppercase()); status.text = "Saved to Movies › SI Camera" }
                         .onFailure { status.text = "Couldn't save: ${it.message}" }
                 }

@@ -14,6 +14,12 @@ android {
         targetSdk = 36
         versionCode = (System.getenv("VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("VERSION_NAME") ?: "1.0"
+        // SI Audio Fixer's C++ engine (from SI-VST-Plugins), for phones and the emulator.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+    }
+
+    externalNativeBuild {
+        cmake { path = file("src/main/cpp/CMakeLists.txt") }
     }
 
     signingConfigs {
