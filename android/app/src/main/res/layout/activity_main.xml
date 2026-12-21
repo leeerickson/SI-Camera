@@ -244,6 +244,26 @@
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toBottomOf="@id/lenses" />
 
+        <!-- VIDEO / PHOTO switch under the shutter (a sideways swipe on the picture works too). -->
+        <TextView
+            android:id="@+id/mode"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:contentDescription="Switch between video and photo"
+            android:fontFamily="@font/bai_jamjuree_semibold"
+            android:letterSpacing="0.12"
+            android:paddingStart="14dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="4dp"
+            android:text="VIDEO    PHOTO"
+            android:textColor="@color/value"
+            android:textSize="12sp"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/record" />
+
         <TextView
             android:id="@+id/clips"
             android:layout_width="52dp"

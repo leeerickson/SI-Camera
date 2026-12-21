@@ -61,7 +61,10 @@ class SettingsSheet(private val act: MainActivity) {
             setOnClickListener { act.applyChoice(Choice(cameraId = c.cameraId)); build() }
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(14); bottomMargin = px(10) })
 
-        if (a != null) {
+        if (a?.photo != null) {
+            info("Now", "Photo ${a.width}×${a.height} · ${a.photo}")
+            info("Lens", "${cam.badge} (${Math.round(cam.equivMm)} mm equivalent)")
+        } else if (a != null) {
             info("Now", "${a.width}×${a.height} · ${a.fps} fps · ${a.hdr.label}")
             info("Lens", "${cam.badge} (${Math.round(cam.equivMm)} mm equivalent)")
             info("Bitrate", "${a.bitrate / 1_000_000} Mb/s, about ${String.format(Locale.US, "%.0f", a.megabytesPerMinute * 60 / 1000)} GB per hour")
@@ -94,6 +97,18 @@ class SettingsSheet(private val act: MainActivity) {
             act.applyChoice(c.copy(stabilization = i == 0))
         }
 
+        section("PHOTOS")
+        val formats = act.photoFormats(cam)
+        pick("Photo format", if (act.photoFormat == "best") "Best (${formats.first().second})" else formats.firstOrNull { it.first == act.photoFormat }?.second ?: "Best",
+            listOf("Best (${formats.first().second})") + formats.map { it.second }) { i ->
+            act.setPhotoFormat(if (i == 0) "best" else formats[i - 1].first)
+        }
+        if (a?.photo != null) info("Photo size", "${a.width}×${a.height} (${a.megapixels} MP), the largest this lens gives apps")
+        pick("Matte border", Matte.LABELS[Matte.level(act)], Matte.LABELS.mapIndexed { i, l ->
+            l + when (i) { 1 -> " (very soft, about 1 stop at the edge)"; 2 -> " (about 1.7 stops at the edge)"; else -> "" } }) { i ->
+            act.setMatte(i)
+        }
+
         section("CLIPS")
         row("Clip title", ClipName.title(act).ifEmpty { "None (SI Camera)" }) { act.askTitle { build() } }
 
@@ -116,7 +131,7 @@ class SettingsSheet(private val act: MainActivity) {
             })
         }
         list.addView(TextView(act).apply {
-            text = "Videos go to Movies › SI Camera. Best picks the most pixels, then HDR, then the highest frame rate up to 60 that the camera accepts together, at about three times the phone's usual bitrate.\n\nSI Camera by Streaming Idiot"
+            text = "Videos go to Movies › SI Camera, photos to Pictures › SI Camera. Swipe sideways on the picture (or tap VIDEO / PHOTO) to switch. Best picks the most pixels, then HDR, then the highest frame rate up to 60 that the camera accepts together, at about three times the phone's usual bitrate.\n\nSI Camera by Streaming Idiot"
             setTextColor(act.getColor(R.color.value)); textSize = 12f
             setPadding(0, px(16), 0, 0)
         })

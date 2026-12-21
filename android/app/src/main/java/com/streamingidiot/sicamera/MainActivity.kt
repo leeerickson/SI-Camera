@@ -70,6 +70,13 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.MirrorMode
 import androidx.camera.core.Preview
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import android.media.MediaActionSound
+import android.net.Uri
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.QualitySelector
@@ -96,9 +103,13 @@ data class Cam(val id: String, val info: CameraInfo, val front: Boolean, val equ
 data class Active(
     val cam: Cam, val quality: QualityInfo, val hdr: HdrMode, val fps: Int,
     val width: Int, val height: Int, val bitrate: Int, val stabilized: Boolean,
+    /** Set in photo mode: the still format's short name (the rest describes the viewfinder). */
+    val photo: String? = null,
 ) {
+    val megapixels: Int get() = Math.round(width.toLong() * height / 1_000_000.0).toInt()
     val summary: String
-        get() = "${if (width >= 7680) "8K" else if (width >= 3840) "4K" else "${min(width, height)}p"} · $fps · ${hdr.short}"
+        get() = if (photo != null) "PHOTO · ${megapixels} MP · $photo"
+        else "${if (width >= 7680) "8K" else if (width >= 3840) "4K" else "${min(width, height)}p"} · $fps · ${hdr.short}"
     val megabytesPerMinute: Double get() = (bitrate + 320_000) / 8.0 * 60 / 1_000_000
 }
 
@@ -107,6 +118,12 @@ class MainActivity : AppCompatActivity() {
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
     private var videoCapture: VideoCapture<Recorder>? = null
+    private var imageCapture: ImageCapture? = null
+    /** Stills instead of video: same lenses, exposure, focus, white balance and looks. */
+    var photoMode = false; private set
+    private var lastPhoto: Uri? = null
+    private var shooting = false
+    private val shutterSound by lazy { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) } }
     private var recording: Recording? = null
     private val ui = Handler(Looper.getMainLooper())
 
@@ -247,6 +264,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 // Recorded files carry the phone's orientation, so landscape clips play landscape.
                 if (recording == null) videoCapture?.targetRotation = rot
+                if (!shooting) imageCapture?.targetRotation = rot
                 val turned = deviceDeg != rot * 90
                 deviceDeg = rot * 90
                 updateSkyFrame()
@@ -421,6 +439,7 @@ class MainActivity : AppCompatActivity() {
         val p = provider ?: return
         val cam = currentCam() ?: return
         choice.save(this)
+        if (photoMode) { stop8K(); bindPhoto(p, cam); return }
         if (choice.quality == Q8K.name) {
             if (HiResRecorder.supports8K(this, cam.id)) { start8K(p, cam); return }
             toast("This lens can't record 8K from another camera app, so it's using the best CameraX size.", long = true)
@@ -452,6 +471,200 @@ class MainActivity : AppCompatActivity() {
             if (tryBind(p, cam, a.q, a.hdr, a.fps, a.stab)) { explainTradeOffs(a); return }
         }
         toast("This camera wouldn't start with any setting.", long = true)
+    }
+
+    // ---------------------------------------------------------------- Photos
+
+    /** Still formats this lens offers, best first: key to label. */
+    fun photoFormats(cam: Cam): List<Pair<String, String>> {
+        val f = runCatching { ImageCapture.getImageCaptureCapabilities(cam.info).supportedOutputFormats }.getOrDefault(emptySet())
+        return listOfNotNull(
+            ("uhdr" to "Ultra HDR JPEG (HDR gain map)").takeIf { ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR in f },
+            ("raw" to "RAW (DNG) + JPEG").takeIf { ImageCapture.OUTPUT_FORMAT_RAW_JPEG in f },
+            "jpeg" to "JPEG (quality 100)",
+        )
+    }
+    val photoFormat get() = prefs.getString("photoFormat", "best") ?: "best"
+    fun setPhotoFormat(key: String) { prefs.edit().putString("photoFormat", key).apply(); if (photoMode) bindBest() }
+
+    fun setPhotoMode(on: Boolean) {
+        if (on == photoMode) return
+        photoMode = on
+        prefs.edit().putBoolean("photo", on).apply()
+        b.root.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        refreshModeSwitch()
+        bindBest()
+    }
+
+    private fun refreshModeSwitch() {
+        val on = getColor(R.color.accent1); val off = getColor(R.color.value)
+        val t = SpannableString("VIDEO    PHOTO")
+        t.setSpan(ForegroundColorSpan(if (photoMode) off else on), 0, 5, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        t.setSpan(ForegroundColorSpan(if (photoMode) on else off), 9, 14, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        b.mode.text = t
+        b.record.setBackgroundResource(if (photoMode) R.drawable.shutter_idle else R.drawable.record_idle)
+        b.record.contentDescription = if (photoMode) "Take a photo" else "Record"
+        b.clips.text = if (photoMode) "PHOTOS" else "CLIPS"
+    }
+
+    fun showPhotoFormats() {
+        val cam = currentCam() ?: return
+        val all = photoFormats(cam)
+        val items = listOf("best" to "Best (${all.first().second})") + all
+        AlertDialog.Builder(this).setTitle("Photo format")
+            .setSingleChoiceItems(items.map { it.second }.toTypedArray(), items.indexOfFirst { it.first == photoFormat }.coerceAtLeast(0)) { d, i ->
+                d.dismiss(); setPhotoFormat(items[i].first)
+            }.show()
+    }
+
+    /**
+     * Photo mode: the biggest still the lens gives (its full-resolution mode where it has one),
+     * captured for quality rather than speed, JPEG quality 100, Ultra HDR or RAW when chosen.
+     * The 4:3 viewfinder shows the whole photo. Exposure, focus, white balance, profile and
+     * the live look all carry over, since they're set on the camera, not on the recorder.
+     */
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun bindPhoto(p: ProcessCameraProvider, cam: Cam) {
+        val formats = photoFormats(cam).map { it.first }
+        val want = photoFormat.takeIf { it in formats } ?: formats.first()
+        val order = (listOf(want) + formats).distinct()
+        bindLog.clear()
+        for (fmt in order) for (full in listOf(true, false)) {
+            if (tryBindPhoto(p, cam, fmt, full)) {
+                if (fmt != want) toast("${photoFormats(cam).first { it.first == want }.second} didn't start on this lens, so it's ${photoFormats(cam).first { it.first == fmt }.second}.", long = true)
+                return
+            }
+        }
+        toast("Photo mode wouldn't start on this lens.", long = true)
+    }
+
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun tryBindPhoto(p: ProcessCameraProvider, cam: Cam, fmt: String, fullRes: Boolean): Boolean {
+        val selector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+            .apply { if (fullRes) setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE) }
+            .build()
+        val ic = ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setJpegQuality(100)
+            .setResolutionSelector(selector)
+            .setTargetRotation(deviceDeg / 90)
+            .setOutputFormat(when (fmt) {
+                "uhdr" -> ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR
+                "raw" -> ImageCapture.OUTPUT_FORMAT_RAW_JPEG
+                else -> ImageCapture.OUTPUT_FORMAT_JPEG
+            })
+            .build()
+        val previewBuilder = Preview.Builder().setResolutionSelector(
+            ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).build()
+        )
+        Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                isoNow = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
+                shutterNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                val now = System.currentTimeMillis()
+                if (now - lastReadout > 250) { lastReadout = now; ui.post { refreshReadout() } }
+            }
+        })
+        val preview = previewBuilder.build().also {
+            it.surfaceProvider = b.preview.surfaceProvider
+            it.targetRotation = dispDeg / 90
+        }
+        previewUseCase = preview
+        fun bindWith(effect: Media3Effect?) {
+            val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(ic)
+            effect?.let { group.addEffect(it) }
+            p.unbindAll()
+            camera = p.bindToLifecycle(this, cam.info.cameraSelector, group.build())
+        }
+        return try {
+            lookEffect?.close(); lookEffect = null
+            val effect = makeLookEffect()
+            lookUnavailable = false
+            try { bindWith(effect); lookEffect = effect } catch (e: Exception) {
+                if (effect == null) throw e
+                effect.close(); bindWith(null); lookUnavailable = true
+            }
+            imageCapture = ic
+            videoCapture = null
+            val res = ic.resolutionInfo?.resolution
+            val w = res?.let { max(it.width, it.height) } ?: 4000
+            val h = res?.let { min(it.width, it.height) } ?: 3000
+            val label = when (fmt) { "uhdr" -> "ULTRA HDR"; "raw" -> "RAW + JPEG"; else -> "JPEG 100" }
+            active = Active(cam, QUALITIES.first(), HDR_MODES.last(), 30, w, h, 0, false, photo = label)
+            focusLocked = false
+            readSensorRanges(cam)
+            updateSkyFrame()
+            b.overlay.videoW = w; b.overlay.videoH = h; b.overlay.invalidate()
+            camera?.cameraInfo?.zoomState?.removeObservers(this)
+            camera?.cameraInfo?.zoomState?.observe(this) { z ->
+                b.zoom.label = String.format(Locale.US, "%.1f×", z.zoomRatio)
+                b.zoom.value = z.linearZoom
+            }
+            applyControls()
+            refreshHud()
+            refreshModeChips()
+            true
+        } catch (e: Exception) {
+            bindLog += "Photo $fmt${if (fullRes) " full-res" else ""}: ${e.message ?: e.javaClass.simpleName}"
+            false
+        }
+    }
+
+    private fun photoOptions(name: String, mime: String): ImageCapture.OutputFileOptions {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
+            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SI Camera")
+        }
+        return ImageCapture.OutputFileOptions.Builder(contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values).build()
+    }
+
+    private fun takePhoto() {
+        val ic = imageCapture ?: return
+        if (shooting) return
+        shooting = true
+        val name = ClipName.make(this)
+        val raw = ic.outputFormat == ImageCapture.OUTPUT_FORMAT_RAW_JPEG
+        b.record.setBackgroundResource(R.drawable.shutter_busy)
+        val look = liveLook; val skyOn = sky; val m = matte; val bake = bakeLook && graded
+        val cb = object : ImageCapture.OnImageSavedCallback {
+            var left = if (raw) 2 else 1
+            override fun onCaptureStarted() {
+                runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
+                b.preview.animate().alpha(0.25f).setDuration(60).withEndAction { b.preview.animate().alpha(1f).setDuration(160).start() }.start()
+            }
+            override fun onImageSaved(out: ImageCapture.OutputFileResults) {
+                val uri = out.savedUri
+                val isRaw = uri != null && contentResolver.getType(uri)?.contains("dng") == true
+                if (uri != null && !isRaw) {
+                    lastPhoto = uri
+                    if (bake) PhotoGrader.enqueue(this@MainActivity, PhotoGrader.Job(uri, name, look, skyOn, m))
+                }
+                if (--left == 0) done(if (raw) "Saved RAW + JPEG to Pictures › SI Camera" else "Saved to Pictures › SI Camera")
+            }
+            override fun onError(e: ImageCaptureException) {
+                left = 0
+                done("Photo failed: ${e.message ?: "error ${e.imageCaptureError}"}")
+            }
+            fun done(msg: String) {
+                shooting = false
+                b.record.setBackgroundResource(R.drawable.shutter_idle)
+                toast(msg)
+                refreshStorage()
+            }
+        }
+        val exec = ContextCompat.getMainExecutor(this)
+        if (raw) ic.takePicture(photoOptions(name, "image/x-adobe-dng"), photoOptions(name, "image/jpeg"), exec, cb)
+        else ic.takePicture(photoOptions(name, "image/jpeg"), exec, cb)
+    }
+
+    private fun showLastPhoto() {
+        val u = lastPhoto
+        val i = if (u != null) Intent(Intent.ACTION_VIEW).setDataAndType(u, "image/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            else Intent(Intent.ACTION_VIEW, MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        runCatching { startActivity(i) }.onFailure { toast("Photos are in Pictures › SI Camera.") }
     }
 
     // ---------------------------------------------------------------- 8K
@@ -626,6 +839,7 @@ class MainActivity : AppCompatActivity() {
                 lookUnavailable = true
             }
             videoCapture = vc
+            imageCapture = null
             val res = vc.resolutionInfo?.resolution
             val w = res?.let { max(it.width, it.height) } ?: q.w
             val h = res?.let { min(it.width, it.height) } ?: q.h
@@ -659,6 +873,7 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("MissingPermission")
     private fun toggleRecording() {
+        if (photoMode) { takePhoto(); return }
         hiRes?.let { h ->
             if (h.recording) { h.stopRecording(); hiResStopped() }
             else { mic.stop(); h.startRecording(clipRotation(active?.cam?.id ?: "0")); hiResStarted() }
@@ -728,6 +943,8 @@ class MainActivity : AppCompatActivity() {
         b.clips.isEnabled = on
         b.clips.alpha = if (on) 1f else 0.4f
         for (i in 0 until b.lenses.childCount) b.lenses.getChildAt(i).isEnabled = on
+        b.mode.isEnabled = on
+        b.mode.alpha = if (on) 1f else 0.4f
     }
 
     // ---------------------------------------------------------------- Focus
@@ -747,6 +964,11 @@ class MainActivity : AppCompatActivity() {
             override fun onLongPress(e: MotionEvent) { if (focusMode != FocusMode.MANUAL) focus(e.x, e.y, lock = true) }
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
                 // The screen turns with the phone, so "up" is the screen's up.
+                if (abs(vx) > abs(vy) * 1.5f && abs(vx) > 900) {
+                    // Sideways swipe: photo ↔ video, like most camera apps.
+                    if (recording == null && hiRes?.recording != true) setPhotoMode(!photoMode)
+                    return true
+                }
                 if (abs(vy) < abs(vx) * 1.5f || abs(vy) < 900) return false
                 setControlsHidden(vy < 0)
                 return true
@@ -819,7 +1041,9 @@ class MainActivity : AppCompatActivity() {
 
     fun refreshHud() {
         val a = active ?: return
-        b.summary.text = a.summary.replace(" · ", "  ") + "\n${a.bitrate / 1_000_000} Mb/s" + (if (focusLocked) "  LOCK" else "")
+        b.summary.text = if (a.photo != null) "PHOTO  ${a.megapixels} MP\n${a.photo}" + (if (focusLocked) "  LOCK" else "")
+            else a.summary.replace(" · ", "  ") + "\n${a.bitrate / 1_000_000} Mb/s" + (if (focusLocked) "  LOCK" else "")
+        b.timer.text = if (a.photo != null) "● PHOTO" else if (recording == null && hiRes?.recording != true) "00:00:00" else b.timer.text
         b.lenses.removeAllViews()
         if (cams.size > 1) {
             for (c in cams) {
@@ -845,8 +1069,18 @@ class MainActivity : AppCompatActivity() {
     private fun refreshStorage() {
         val a = active ?: return
         val free = StatFs(Environment.getExternalStorageDirectory().path).availableBytes.toDouble()
-        val mins = free / 1_000_000 / a.megabytesPerMinute
         b.minutes.visibility = View.VISIBLE
+        if (a.photo != null) {
+            // Rough size per still: about 0.45 bytes a pixel for JPEG 100, 2 a pixel with RAW.
+            val per = a.width.toDouble() * a.height * (if (a.photo.contains("RAW")) 2.45 else 0.45)
+            val n = (free / per).toLong()
+            val batt = (getSystemService(BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            val left = if (n >= 10_000) "9999+" else "$n"
+            b.minutes.text = if (batt in 0..100) "$left shots\n▮ $batt%" else "$left shots"
+            b.minutes.setTextColor(getColor(when { n < 20 -> R.color.error; n < 100 -> R.color.warn; else -> R.color.value }))
+            return
+        }
+        val mins = free / 1_000_000 / a.megabytesPerMinute
         val left = when {
             mins >= 600 -> "10h+"
             mins >= 60 -> String.format(Locale.US, "%dh %02dm", (mins / 60).toInt(), (mins % 60).toInt())
@@ -942,7 +1176,12 @@ class MainActivity : AppCompatActivity() {
         }
         b.vu.setOnClickListener { if (recording == null && hiRes?.recording != true) showMics() }
         restoreMic()
-        b.clips.setOnClickListener { showClips() }
+        b.clips.setOnClickListener { if (photoMode) showLastPhoto() else showClips() }
+        photoMode = prefs.getBoolean("photo", false)
+        b.mode.setOnClickListener { if (recording == null && hiRes?.recording != true) setPhotoMode(!photoMode) }
+        b.mode.setOnLongClickListener { if (photoMode) { showPhotoFormats(); true } else false }
+        refreshModeSwitch()
+        PhotoGrader.onStatus = { msg -> toast(msg) }
         liveLook = runCatching { Look.valueOf(prefs.getString("look", "NATURAL")!!) }.getOrDefault(Look.NATURAL)
         bakeLook = prefs.getBoolean("bakeLook", false)
         sky = prefs.getBoolean("sky", false)
@@ -1070,11 +1309,12 @@ class MainActivity : AppCompatActivity() {
         b.focusMode.text = cell("FOCUS", if (focusLocked && focusMode != FocusMode.MANUAL) "LOCKED" else focusMode.short,
             if (focusMode == FocusMode.MANUAL || focusLocked) R.color.accent1 else R.color.label)
         b.wbMode.text = cell("WHITE BAL", wb.short)
-        val lookName = if (liveLook == Look.NATURAL) "OFF" else liveLook.label.uppercase()
+        val lookName = (if (liveLook == Look.NATURAL) (if (matte > 0f) "" else "OFF") else liveLook.label.uppercase()) +
+            (if (matte > 0f) (if (liveLook == Look.NATURAL) "MATTE" else " +M") else "")
         b.lookMode.text = when {
             lookUnavailable && graded -> cell("LOOK ⚠ NOT LIVE", lookName, R.color.warn)
-            bakeLook && liveLook != Look.NATURAL -> cell("LOOK ● BAKED", lookName, R.color.accent1)
-            else -> cell("LOOK", lookName, if (liveLook == Look.NATURAL) R.color.label else R.color.accent1)
+            bakeLook && (liveLook != Look.NATURAL || matte > 0f) -> cell("LOOK ● BAKED", lookName, R.color.accent1)
+            else -> cell("LOOK", lookName, if (liveLook == Look.NATURAL && matte <= 0f) R.color.label else R.color.accent1)
         }
         b.sky.text = cell("SKY", if (sky) "ON" else "OFF", if (sky) R.color.accent1 else R.color.label)
         val on = listOf(b.overlay.center, b.overlay.thirds, b.overlay.safe, b.overlay.level).count { it } +
@@ -1105,7 +1345,8 @@ class MainActivity : AppCompatActivity() {
         b.expMode.text = cell("EXP · ${expMode.short}", live, if (expMode == ExpMode.AUTO) R.color.label else R.color.accent1)
     }
 
-    private val graded get() = liveLook != Look.NATURAL || sky
+    private val matte get() = Matte.density(Matte.level(this))
+    private val graded get() = liveLook != Look.NATURAL || sky || matte > 0f
 
     /** Camera buffers come in the sensor's orientation; the screen is portrait. */
     private fun updateSkyFrame() {
@@ -1126,10 +1367,20 @@ class MainActivity : AppCompatActivity() {
         return Media3Effect(this, targets, ContextCompat.getMainExecutor(this)) { t ->
             lookUnavailable = true; refreshModeChips()
             toast("Live look stopped: ${t.message}", long = true)
-        }.also { it.setEffects(listOf(LookEffect(liveLook, sky, skyFrame))) }
+        }.also { it.setEffects(listOf(LookEffect(liveLook, sky, skyFrame, matte))) }
     }
 
     private fun setSky(on: Boolean) = setGrade(liveLook, bakeLook, on)
+
+    /** Matte border: 0 off, 1 soft, 2 deep. Shared with Clips and export. */
+    fun setMatte(level: Int) {
+        val was = graded
+        Matte.setLevel(this, level)
+        if (was != graded || (graded && lookEffect == null)) bindBest()
+        else lookEffect?.setEffects(listOf(LookEffect(liveLook, sky, skyFrame, matte)))
+        refreshModeChips()
+        if (level > 0 && !bakeLook) toast("Matte ${Matte.LABELS[level]} shows live. Turn on \"Record with the look\" in LOOK to put it in clips and photos too.", long = true)
+    }
     private fun setLook(look: Look, bake: Boolean) = setGrade(look, bake, sky)
 
     private fun setGrade(look: Look, bake: Boolean, skyOn: Boolean) {
@@ -1138,7 +1389,7 @@ class MainActivity : AppCompatActivity() {
         liveLook = look; bakeLook = bake; sky = skyOn
         val rebind = wasGraded != graded || (graded && lookEffect == null)
         prefs.edit().putString("look", look.name).putBoolean("bakeLook", bake).putBoolean("sky", skyOn).apply()
-        if (rebind) bindBest() else lookEffect?.setEffects(listOf(LookEffect(look, skyOn, skyFrame)))
+        if (rebind) bindBest() else lookEffect?.setEffects(listOf(LookEffect(look, skyOn, skyFrame, matte)))
         refreshModeChips()
         refreshHud()
         if (lookUnavailable && graded) toast("Showing this look live would lower the resolution, so the preview stays clean at full quality. The look is still applied when you export from Clips.", long = true)
@@ -1146,12 +1397,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLooks() {
         val looks = Look.entries
+        val ml = Matte.level(this)
         val items = looks.map { "${it.label}: ${it.blurb}" } + listOf(
-            if (bakeLook) "✓ Record with the look and sky (on: each clip also gets a graded copy)" else "Record with the look and sky (off: clips stay clean)")
+            if (bakeLook) "✓ Record with the look, sky and matte (on: each clip and photo also gets a graded copy)" else "Record with the look, sky and matte (off: clips and photos stay clean)",
+            "Matte border: ${Matte.LABELS[ml]} (tap for ${Matte.LABELS[(ml + 1) % 3]})")
         AlertDialog.Builder(this).setTitle("Look")
             .setSingleChoiceItems(items.toTypedArray(), looks.indexOf(liveLook)) { d, i ->
                 d.dismiss()
-                if (i < looks.size) setLook(looks[i], bakeLook) else setLook(liveLook, !bakeLook)
+                when {
+                    i < looks.size -> setLook(looks[i], bakeLook)
+                    i == looks.size -> setLook(liveLook, !bakeLook)
+                    else -> setMatte((ml + 1) % 3)
+                }
             }.show()
     }
 
@@ -1214,11 +1471,14 @@ class MainActivity : AppCompatActivity() {
             cs.applyTo(b.root)
 
             val bs = ConstraintSet().apply { clone(portraitBottom) }
-            for (id in listOf(R.id.record, R.id.clips, R.id.settings, R.id.lenses, R.id.zoom)) bs.clear(id)
+            for (id in listOf(R.id.record, R.id.clips, R.id.settings, R.id.lenses, R.id.zoom, R.id.mode)) bs.clear(id)
             bs.constrainWidth(R.id.record, dp(58)); bs.constrainHeight(R.id.record, dp(58))
             bs.centerHorizontally(R.id.record, P)
             bs.connect(R.id.record, ConstraintSet.TOP, P, ConstraintSet.TOP)
-            bs.connect(R.id.record, ConstraintSet.BOTTOM, P, ConstraintSet.BOTTOM)
+            // The VIDEO / PHOTO switch sits just under the shutter.
+            bs.constrainWidth(R.id.mode, ConstraintSet.WRAP_CONTENT); bs.constrainHeight(R.id.mode, ConstraintSet.WRAP_CONTENT)
+            bs.centerHorizontally(R.id.mode, P)
+            bs.connect(R.id.mode, ConstraintSet.TOP, R.id.record, ConstraintSet.BOTTOM, dp(2))
             fun beside(id: Int, w: Int, h: Int, anchor: Int, leftOf: Boolean) {
                 bs.constrainWidth(id, w); bs.constrainHeight(id, h)
                 if (leftOf) bs.connect(id, ConstraintSet.END, anchor, ConstraintSet.START, dp(22))

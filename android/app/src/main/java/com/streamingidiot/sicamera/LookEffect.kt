@@ -39,16 +39,34 @@ class SkyFrame(@Volatile var rawRotation: Int, @Volatile var turnedRotation: Int
     companion object { val UPRIGHT = SkyFrame(0, 0, true) }
 }
 
-/** Media3 effect that runs a look on every frame, for preview (ExoPlayer) and export (Transformer). */
-class LookEffect(private val look: Look, private val sky: Boolean = false, private val frame: SkyFrame = SkyFrame.UPRIGHT) : GlEffect {
-    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = LookShaderProgram(look, sky, frame, useHdr)
-    override fun isNoOp(inputWidth: Int, inputHeight: Int) = look == Look.NATURAL && !sky
+/**
+ * The matte border: a very soft dark edge all round the frame (like a print's dark matte, or
+ * a gentle vignette that follows the frame's shape rather than an oval). One setting shared
+ * by video, photos, Clips and export.
+ */
+object Matte {
+    val LABELS = listOf("Off", "Soft", "Deep")
+    /** How much light the very edge loses: Soft about 1 stop, Deep about 1.7 stops. */
+    fun density(level: Int) = when (level) { 1 -> 0.5f; 2 -> 0.7f; else -> 0f }
+    fun level(ctx: Context) = ctx.getSharedPreferences("controls", Context.MODE_PRIVATE).getInt("matte", 0).coerceIn(0, 2)
+    fun setLevel(ctx: Context, l: Int) = ctx.getSharedPreferences("controls", Context.MODE_PRIVATE).edit().putInt("matte", l).apply()
 }
 
-private class LookShaderProgram(private val look: Look, private val sky: Boolean, private val frame: SkyFrame, private val hdr: Boolean) :
+/** Media3 effect that runs a look on every frame, for preview (ExoPlayer) and export (Transformer). */
+class LookEffect(
+    private val look: Look, private val sky: Boolean = false, private val frame: SkyFrame = SkyFrame.UPRIGHT,
+    private val matte: Float = 0f,
+) : GlEffect {
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram = LookShaderProgram(look, sky, frame, useHdr, matte)
+    override fun isNoOp(inputWidth: Int, inputHeight: Int) = look == Look.NATURAL && !sky && matte <= 0f
+}
+
+private class LookShaderProgram(
+    private val look: Look, private val sky: Boolean, private val frame: SkyFrame, private val hdr: Boolean, private val matte: Float,
+) :
     BaseGlShaderProgram(/* useHighPrecisionColorComponents= */ hdr, /* texturePoolCapacity= */ 1) {
 
-    private val program = GlProgram(VERTEX, FRAGMENT).apply {
+    private val program = GlProgram(LookShader.VERTEX, LookShader.FRAGMENT).apply {
         setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(), GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
     }
 
@@ -72,6 +90,9 @@ private class LookShaderProgram(private val look: Look, private val sky: Boolean
         program.setFloatsUniform("uTexel", texel)
         program.setFloatUniform("uScale", scale)
         program.setFloatsUniform("uUp", frame.up(w, h))
+        program.setFloatUniform("uMatte", matte)
+        program.setFloatUniform("uAspect", w.toFloat() / h)
+        program.setFloatsUniform("uRegion", floatArrayOf(0f, 0f, 1f, 1f))
         program.bindAttributesAndUniforms()
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
     }
@@ -80,8 +101,10 @@ private class LookShaderProgram(private val look: Look, private val sky: Boolean
         super.release()
         program.delete()
     }
+}
 
-    companion object {
+/** The look shader, shared by video ([LookEffect]) and photos ([PhotoGrader]). */
+object LookShader {
         const val VERTEX = """#version 300 es
 in vec4 aFramePosition;
 out vec2 vTexSamplingCoord;
@@ -102,6 +125,9 @@ uniform int uSky;
 uniform vec2 uTexel;
 uniform float uScale;
 uniform vec2 uUp;
+uniform float uMatte;    // matte border density, 0 = off
+uniform float uAspect;   // whole frame's width / height
+uniform vec4 uRegion;    // this pass's part of the whole frame (photos go through in strips)
 in vec2 vTexSamplingCoord;
 out vec4 outColor;
 
@@ -178,13 +204,24 @@ vec3 applyLook(vec3 x) {
 // Graduated sky, shaped like a very soft-edge grad filter: full density over the top 15%,
 // a long smooth transition through the middle, clear glass over the bottom 15%. At full
 // density the dye is 75% opaque (25% see-through), so the top sits about 1.2 stops down.
+// Matte border: darkening that follows the frame's edges with softly rounded corners and the
+// same width on every side (a fraction of the short side), fading to nothing well inside.
+float matteShade(vec2 g) {
+  vec2 e = (0.5 - abs(g - 0.5)) * (uAspect >= 1.0 ? vec2(uAspect, 1.0) : vec2(1.0, 1.0 / uAspect));
+  float k = 0.07;
+  float d = -k * log(exp(-e.x / k) + exp(-e.y / k));    // soft minimum: rounded corners
+  return 1.0 - uMatte * (1.0 - smoothstep(0.0, 0.38, d));
+}
+
 vec3 grade(vec3 x) {
+  vec2 gpos = uRegion.xy + vTexSamplingCoord * uRegion.zw;   // position in the whole frame
   vec3 g = applyLook(x);
   if (uSky == 1) {
-    float t = dot(vTexSamplingCoord - 0.5, uUp) + 0.5;   // 0 at the bottom, 1 at the top
+    float t = dot(gpos - 0.5, uUp) + 0.5;   // 0 at the bottom, 1 at the top
     float amt = 0.75 * smoothstep(0.15, 0.85, t);
     if (amt > 0.001) g = mix(g, applyLook(skyFilter(x)), amt);
   }
+  if (uMatte > 0.0) g *= matteShade(gpos);
   return g;
 }
 
@@ -233,5 +270,4 @@ void main() {
   outColor = vec4(o, c.a);
 }
 """
-    }
 }

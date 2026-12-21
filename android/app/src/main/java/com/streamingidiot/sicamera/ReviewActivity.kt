@@ -262,11 +262,12 @@ class ReviewActivity : AppCompatActivity() {
         }
     }
 
-    private val graded get() = look != Look.NATURAL || sky
-    private val gradeName get() = listOfNotNull(look.label + if (sky) " + Sky" else "", fixer.name.takeIf { !fixer.off }).joinToString(" + ")
+    private val matte by lazy { Matte.density(Matte.level(this)) }
+    private val graded get() = look != Look.NATURAL || sky || matte > 0f
+    private val gradeName get() = listOfNotNull(look.label + (if (sky) " + Sky" else "") + (if (matte > 0f) " + Matte" else ""), fixer.name.takeIf { !fixer.off }).joinToString(" + ")
 
     private fun applyPreviewLook() {
-        player.setVideoEffects(if (graded) listOf(LookEffect(look, sky, skyFrame)) else emptyList())
+        player.setVideoEffects(if (graded) listOf(LookEffect(look, sky, skyFrame, matte)) else emptyList())
     }
 
     private fun progressDialog(title: String): Pair<AlertDialog, TextView> {
@@ -299,7 +300,7 @@ class ReviewActivity : AppCompatActivity() {
                 .build()
         ).build()
         val audio = if (fixer.off) emptyList() else listOf(FixerAudioProcessor(fixer))
-        val effects = Effects(audio, if (graded) listOf(LookEffect(look, sky, skyFrame)) else emptyList())
+        val effects = Effects(audio, if (graded) listOf(LookEffect(look, sky, skyFrame, matte)) else emptyList())
         val edited = EditedMediaItem.Builder(item).setEffects(effects).build()
         val out = File(cacheDir, "export.mp4").also { it.delete() }
         val transformer = Transformer.Builder(this)
@@ -312,7 +313,7 @@ class ReviewActivity : AppCompatActivity() {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     d.dismiss(); busy = false
-                    runCatching { Trimmer.importFile(this@ReviewActivity, out, look.name.lowercase() + (if (sky) "-sky" else "") + (if (fixer.off) "" else "-fixed")) }
+                    runCatching { Trimmer.importFile(this@ReviewActivity, out, look.name.lowercase() + (if (sky) "-sky" else "") + (if (matte > 0f) "-matte" else "") + (if (fixer.off) "" else "-fixed")) }
                         .onSuccess { u -> Clips.add(this@ReviewActivity, u, gradeName.uppercase()); status.text = "Saved to Movies › SI Camera" }
                         .onFailure { status.text = "Couldn't save: ${it.message}" }
                 }

@@ -26,7 +26,7 @@ import java.io.File
  * the look always ends up in a file. The clean original is kept too. One clip at a time.
  */
 object Baker {
-    private data class Job(val uri: Uri, val look: Look, val sky: Boolean, val label: String)
+    private data class Job(val uri: Uri, val look: Look, val sky: Boolean, val label: String, val matte: Float)
     private val queue = ArrayDeque<Job>()
     private var running = false
     private val main = Handler(Looper.getMainLooper())
@@ -34,15 +34,15 @@ object Baker {
     /** Called with a short status line for the camera screen. */
     var onStatus: ((String) -> Unit)? = null
 
-    fun enqueue(ctx: Context, uri: Uri, look: Look, sky: Boolean, label: String) {
-        queue.addLast(Job(uri, look, sky, label))
+    fun enqueue(ctx: Context, uri: Uri, look: Look, sky: Boolean, label: String, matte: Float = Matte.density(Matte.level(ctx))) {
+        queue.addLast(Job(uri, look, sky, label, matte))
         if (!running) next(ctx.applicationContext)
     }
 
     private fun next(ctx: Context) {
         val job = queue.removeFirstOrNull() ?: run { running = false; return }
         running = true
-        val name = job.look.label + if (job.sky) " + Sky" else ""
+        val name = listOfNotNull(job.look.label.takeIf { job.look != Look.NATURAL }, "Sky".takeIf { job.sky }, "Matte".takeIf { job.matte > 0f }).joinToString(" + ")
         onStatus?.invoke("Applying $name to the clip…")
         val frame = runCatching {
             android.media.MediaMetadataRetriever().run {
@@ -55,7 +55,7 @@ object Baker {
             }
         }.getOrDefault(SkyFrame.UPRIGHT)
         val edited = EditedMediaItem.Builder(MediaItem.fromUri(job.uri))
-            .setEffects(Effects(emptyList(), listOf(LookEffect(job.look, job.sky, frame))))
+            .setEffects(Effects(emptyList(), listOf(LookEffect(job.look, job.sky, frame, job.matte))))
             .build()
         val out = File(ctx.cacheDir, "bake.mp4").also { it.delete() }
         val transformer = Transformer.Builder(ctx)
@@ -69,7 +69,7 @@ object Baker {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     // Copying a 4K file takes a moment: off the main thread.
                     kotlin.concurrent.thread(name = "bake-save") {
-                        runCatching { Trimmer.importFile(ctx, out, job.look.name.lowercase() + if (job.sky) "-sky" else "") }
+                        runCatching { Trimmer.importFile(ctx, out, listOfNotNull(job.look.name.lowercase().takeIf { job.look != Look.NATURAL }, "sky".takeIf { job.sky }, "matte".takeIf { job.matte > 0f }).joinToString("-")) }
                             .onSuccess { u -> main.post { Clips.add(ctx, u, "${job.label} ${name.uppercase()}"); onStatus?.invoke("Saved with $name (the clean original is kept too)") } }
                             .onFailure { e -> main.post { onStatus?.invoke("Couldn't save the graded copy: ${e.message}") } }
                         out.delete()

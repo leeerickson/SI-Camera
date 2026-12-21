@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Photo shutter while a picture is being taken: a smaller grey centre. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval">
+            <gradient android:angle="0" android:startColor="@color/peach" android:endColor="@color/gold" />
+        </shape>
+    </item>
+    <item android:bottom="5dp" android:left="5dp" android:right="5dp" android:top="5dp">
+        <shape android:shape="oval"><solid android:color="#000000" /></shape>
+    </item>
+    <item android:bottom="16dp" android:left="16dp" android:right="16dp" android:top="16dp">
+        <shape android:shape="oval"><solid android:color="#9A97B8" /></shape>
+    </item>
+</layer-list>
