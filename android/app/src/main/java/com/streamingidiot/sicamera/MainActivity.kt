@@ -239,12 +239,19 @@ class MainActivity : AppCompatActivity() {
                     in 225..314 -> Surface.ROTATION_90
                     else -> Surface.ROTATION_0
                 }
+                // A little stickiness so holding the phone near 45° doesn't flip back and forth.
+                if (rot * 90 != deviceDeg) {
+                    val centre = (360 - rot * 90) % 360   // listener degrees run the other way
+                    val off = abs(((deg - centre + 540) % 360) - 180)
+                    if (off > 32) return
+                }
                 // Recorded files carry the phone's orientation, so landscape clips play landscape.
                 if (recording == null) videoCapture?.targetRotation = rot
                 val turned = deviceDeg != rot * 90
                 deviceDeg = rot * 90
                 updateSkyFrame()
                 if (turned && assists.desqueeze > 1f) applyDesqueeze()
+                if (turned) followPhone()
             }
         }
     }
@@ -1146,8 +1153,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** The screen follows the phone between takes; during a take it stays put. */
+    private var rotationLocked = false
+
     private fun lockRotation(lock: Boolean) {
-        requestedOrientation = if (lock) ActivityInfo.SCREEN_ORIENTATION_LOCKED else ActivityInfo.SCREEN_ORIENTATION_SENSOR
+        rotationLocked = lock
+        if (!lock) followPhone()
+    }
+
+    /** Turns the screen to match the phone from our own sensor reading, so it works even with
+     *  the phone's auto-rotate switched off (as many people keep it). Upside down is ignored. */
+    private fun followPhone() {
+        if (rotationLocked || recording != null || hiRes?.recording == true) return
+        val want = when (deviceDeg) {
+            90 -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            270 -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+            180 -> return
+            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        if (requestedOrientation != want) requestedOrientation = want
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
