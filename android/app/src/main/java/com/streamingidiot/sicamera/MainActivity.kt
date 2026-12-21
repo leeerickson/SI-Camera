@@ -574,7 +574,13 @@ class MainActivity : AppCompatActivity() {
             .setMirrorMode(MirrorMode.MIRROR_MODE_OFF)
             .apply { if (stab) setVideoStabilizationEnabled(true) }
             .build()
-        val previewBuilder = Preview.Builder()
+        // CameraX previews default to 4:3; ask for the video's own 16:9 so the viewfinder shows
+        // exactly the recorded frame (same shape, same field of view).
+        val previewBuilder = Preview.Builder().setResolutionSelector(
+            androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
+                .setAspectRatioStrategy(androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                .build()
+        )
         Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                 isoNow = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
