@@ -136,17 +136,12 @@ vec3 vibrance(vec3 x, float k) {
   return saturate3(x, 1.0 + k * (1.0 - s));
 }
 
-// Sky filter at full strength (about a stop of ND plus deeper blue); grade() fades it in as
-// a graduated filter over the top of the frame, like a soft grad ND plus a polariser.
+// Modelled on a real glass grad: a 0.6 ND (2 stops) with a pale sky-blue dye, i.e. a plain
+// multiply of the light in scene-linear, the same on clouds, trees and sky (no masks), just
+// as a filter in front of the lens works. Values match Looks.swift's skyFilter.
+const vec3 SKY_GRAD = vec3(0.25 * 0.86, 0.25 * 0.95, 0.25 * 1.10);
 vec3 skyFilter(vec3 x) {
-  float s = stops(luma(x));
-  float blue = clamp((x.b - max(x.r, x.g * 0.92)) / max(x.b, 1e-6) * 3.0, 0.0, 1.0);
-  float pull = 1.0 + 0.5 * smoothstep(0.5, 3.5, s);
-  x *= exp2(-pull);
-  x *= vec3(0.92, 0.97, 1.08);   // a hint of deep sky blue (same in Looks.swift)
-  float m = blue * smoothstep(-1.0, 1.0, s);
-  x = mix(x, saturate3(x, 1.3), m);
-  return max(x, vec3(0.0));
+  return x * SKY_GRAD;
 }
 
 vec3 applyLook(vec3 x) {
@@ -180,13 +175,14 @@ vec3 applyLook(vec3 x) {
   return max(x, vec3(0.0));
 }
 
-// Graduated sky: 75% strength (25% see-through) at the very top, easing off to nothing
-// near the bottom of the frame, with no edge anywhere (a long eased fade, not a line).
+// Graduated sky, shaped like a very soft-edge grad filter: full density over the top 15%,
+// a long smooth transition through the middle, clear glass over the bottom 15%. At full
+// density the dye is 75% opaque (25% see-through), so the top sits about 1.2 stops down.
 vec3 grade(vec3 x) {
   vec3 g = applyLook(x);
   if (uSky == 1) {
     float t = dot(vTexSamplingCoord - 0.5, uUp) + 0.5;   // 0 at the bottom, 1 at the top
-    float amt = 0.75 * pow(smoothstep(0.12, 1.0, t), 1.3);
+    float amt = 0.75 * smoothstep(0.15, 0.85, t);
     if (amt > 0.001) g = mix(g, applyLook(skyFilter(x)), amt);
   }
   return g;

@@ -150,19 +150,11 @@ enum Look: String, CaseIterable, Identifiable {
     }
 }
 
-/// Sky filter at full strength: about a stop of ND (a bit more on bright highlights) and a
-/// deeper blue. It's applied as a graduated filter: full over the top of the frame, fading
-/// out by just below the top third (see skyAmount), like a soft grad ND plus a polariser.
+/// Sky filter modelled on a real glass grad: a 0.6 ND (2 stops) with a pale sky-blue dye, a plain
+/// multiply in scene-linear with no masks, like a filter in front of the lens. It's laid on as a
+/// very soft-edge grad (see the ramp in the video composition). Same values as LookEffect.kt.
 func skyFilter(_ c: SIMD3<Double>) -> SIMD3<Double> {
-    var x = c
-    let s = stops(luma(x))
-    let blue = clamp01((x.z - max(x.x, x.y * 0.92)) / max(x.z, 1e-6) * 3)
-    let pull = 1.0 + 0.5 * smooth(0.5, 3.5, s)
-    x *= pow(2, -pull)
-    x *= SIMD3(0.92, 0.97, 1.08)   // a hint of deep sky blue (same in LookEffect.kt)
-    let m = blue * smooth(-1.0, 1.0, s)
-    x = x * (1 - m) + saturate(x, 1.3) * m
-    return simd_max(x, SIMD3(repeating: 0))
+    simd_max(c * SIMD3(0.25 * 0.86, 0.25 * 0.95, 0.25 * 1.10), SIMD3(repeating: 0))
 }
 
 private func smooth(_ a: Double, _ b: Double, _ v: Double) -> Double {
@@ -292,11 +284,11 @@ struct LookRenderer {
             }
             var out = graded(cube)
             if let skyCube {
-                // Graduated sky: 75% strength (25% see-through) at the top, easing off to none near the bottom
+                // Soft-edge grad: 75% density (25% see-through) over the top 15%, a long smooth fade, clear over the bottom 15%
                 // (frames here are already upright; Core Image's y runs bottom to top).
                 let ramp = CIFilter.smoothLinearGradient()
-                ramp.point0 = CGPoint(x: e.midX, y: e.maxY - 0.88 * e.height)
-                ramp.point1 = CGPoint(x: e.midX, y: e.maxY)
+                ramp.point0 = CGPoint(x: e.midX, y: e.maxY - 0.85 * e.height)
+                ramp.point1 = CGPoint(x: e.midX, y: e.maxY - 0.15 * e.height)
                 ramp.color0 = CIColor(red: 0, green: 0, blue: 0)
                 ramp.color1 = CIColor(red: 0.75, green: 0.75, blue: 0.75)
                 let blend = CIFilter.blendWithMask()
