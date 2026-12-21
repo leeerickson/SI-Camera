@@ -28,6 +28,16 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
+    <!-- Zebras, false colour and focus peaking -->
+    <com.streamingidiot.sicamera.AssistView
+        android:id="@+id/assist"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
     <com.streamingidiot.sicamera.OverlayView
         android:id="@+id/overlay"
         android:layout_width="0dp"
@@ -122,11 +132,12 @@
             android:layout_marginTop="6dp"
             android:orientation="horizontal">
 
-            <TextView android:id="@+id/expMode" style="@style/Cell" />
-            <TextView android:id="@+id/readout" style="@style/Cell" android:layout_weight="1.35" />
+            <TextView android:id="@+id/expMode" style="@style/Cell" android:layout_weight="1.45" />
+            <TextView android:id="@+id/readout" style="@style/Cell" android:visibility="gone" />
             <TextView android:id="@+id/wbMode" style="@style/Cell" />
             <TextView android:id="@+id/lookMode" style="@style/Cell" />
             <TextView android:id="@+id/sky" style="@style/Cell" android:layout_weight="0.8" />
+            <TextView android:id="@+id/focusMode" style="@style/Cell" />
             <TextView android:id="@+id/guides" style="@style/Cell" android:layout_weight="0.9" />
         </LinearLayout>
     </LinearLayout>
@@ -146,6 +157,28 @@
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- Manual focus: drag for a smooth pull; near at the top, infinity at the bottom -->
+    <com.streamingidiot.sicamera.SISlider
+        android:id="@+id/focus"
+        android:layout_width="44dp"
+        android:layout_height="240dp"
+        android:layout_marginStart="4dp"
+        android:contentDescription="Manual focus"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <com.streamingidiot.sicamera.ScopeView
+        android:id="@+id/scope"
+        android:layout_width="124dp"
+        android:layout_height="68dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginBottom="8dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+        app:layout_constraintStart_toStartOf="parent" />
 
     <TextView
         android:id="@+id/toast"

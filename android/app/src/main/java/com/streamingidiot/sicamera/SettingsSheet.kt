@@ -72,8 +72,13 @@ class SettingsSheet(private val act: MainActivity) {
         pick("Colour", c.hdr?.let { k -> HDR_MODES.firstOrNull { it.key == k }?.label } ?: "Best", listOf("Best") + hdrs.map { it.label }) { i ->
             act.applyChoice(c.copy(hdr = if (i == 0) null else hdrs[i - 1].key))
         }
-        pick("Bitrate", if (c.bitrate == "max") "Maximum" else "High (smaller files)", listOf("Maximum", "High (smaller files)")) { i ->
-            act.applyChoice(c.copy(bitrate = if (i == 0) "max" else "high"))
+        pick("Bitrate", BITRATES.firstOrNull { it.first == c.bitrate }?.second ?: "Maximum", BITRATES.map { it.second }) { i ->
+            act.applyChoice(c.copy(bitrate = BITRATES[i].first))
+        }
+        val profiles = Profile.entries
+        pick("Picture profile", Profile.of(c.profile).label, profiles.map { it.label }) { i ->
+            act.applyChoice(c.copy(profile = profiles[i].key))
+            if (profiles[i] == Profile.FLAT) act.toast("Flat: sharpening off and, in SDR, a log-style curve. In HDR, HLG already holds the highlights like a log curve, so it stays on.", long = true)
         }
         pick("Stabilization", if (c.stabilization) "On" else "Off (full sensor width)", listOf("On", "Off (full sensor width)")) { i ->
             act.applyChoice(c.copy(stabilization = i == 0))

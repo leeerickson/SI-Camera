@@ -80,6 +80,10 @@ class HiResRecorder(
     var awbMode = CaptureRequest.CONTROL_AWB_MODE_AUTO
     var awbLock = false
     var zoomRatio = 1f
+    /** Manual focus in diopters (0 = infinity); null keeps continuous autofocus. */
+    var focusDiopters: Float? = null
+    var profile = Profile.STANDARD
+    var mic: android.media.AudioDeviceInfo? = null
 
     val evRange: Range<Int> = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
     val zoomRange: Range<Float> = if (Build.VERSION.SDK_INT >= 30)
@@ -166,7 +170,15 @@ class HiResRecorder(
                 addTarget(previewSurface!!)
                 if (recording) addTarget(encoderSurface)
                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                val fd = focusDiopters
+                if (fd != null) {
+                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+                    set(CaptureRequest.LENS_FOCUS_DISTANCE, fd)
+                } else set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                val b = this
+                applyProfile(profile, { k -> chars.get(k) }, sdr = true, out = object : ReqSetter {
+                    override fun <T : Any> set(key: CaptureRequest.Key<T>, value: T) = b.set(key, value)
+                })
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                 set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps))
                 set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evIndex.coerceIn(evRange.lower, evRange.upper))
@@ -181,7 +193,7 @@ class HiResRecorder(
     private fun newRecorder(path: String?, fd: java.io.FileDescriptor?, audio: Boolean, rotation: Int): MediaRecorder {
         @Suppress("DEPRECATION")
         val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(ctx) else MediaRecorder()
-        if (audio) r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
+        if (audio) { r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER); mic?.let { r.setPreferredDevice(it) } }
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
         r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
         if (fd != null) r.setOutputFile(fd) else r.setOutputFile(path)

@@ -145,6 +145,7 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
  */
 class VuMeter @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
     private val dp = resources.displayMetrics.density
+    var caption = "AUD"; set(v) { field = v; invalidate() }
     private var level = -100f
     private var peak = -100f
     private var peakAt = 0L
@@ -173,7 +174,7 @@ class VuMeter @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nul
         if (level >= peak || now - peakAt > 1500) { peak = level; peakAt = now }
 
         val capW = 24 * dp; val numW = 30 * dp
-        c.drawText("AUD", 0f, height / 2f + 3.5f * dp, cap)
+        c.drawText(caption, 0f, height / 2f + 3.5f * dp, cap)
         val left = capW; val right = width - numW
         val n = 32; val gap = 1.5f * dp
         val w = (right - left - gap * (n - 1)) / n

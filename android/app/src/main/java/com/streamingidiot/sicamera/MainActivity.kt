@@ -4,6 +4,12 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import java.util.concurrent.Executors
 import android.content.Intent
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -74,7 +80,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.pow
 import kotlin.math.max
 import kotlin.math.min
 
@@ -128,7 +136,13 @@ class MainActivity : AppCompatActivity() {
     enum class ExpMode(val label: String, val short: String) {
         AUTO("Auto (slider = brightness)", "AUTO"),
         NATIVE("Native ISO (slider = shutter)", "NATIVE ISO"),
-        S180("180° shutter (slider = ISO)", "180°"),
+        S180("180° shutter, manual ISO (slider = ISO)", "180°"),
+        S180A("180° shutter lock, auto ISO (slider = brightness)", "180° A"),
+    }
+    enum class FocusMode(val label: String, val short: String) {
+        AUTO("Auto (tap to focus, hold to lock)", "AUTO"),
+        TAP_LOCK("Tap to lock focus and exposure", "TAP LOCK"),
+        MANUAL("Manual (slider on the left, smooth pull)", "MANUAL"),
     }
     enum class Wb(val label: String, val short: String, val mode: Int) {
         AUTO("Auto", "AUTO", CaptureRequest.CONTROL_AWB_MODE_AUTO),
@@ -149,6 +163,39 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var isoNow = 0
     @Volatile private var shutterNs = 0L
     private var lastReadout = 0L
+    private var lastEvIndex = Int.MIN_VALUE
+
+    // Focus: mode, manual distance (0 = infinity, 1 = nearest) and the eased pull toward it.
+    private var focusMode = FocusMode.AUTO
+    private var minFocusDiopters = 0f
+    private var focusCalibrated = false
+    private var focusTarget = 0f
+    private var focusNow = 0f
+    private val focusPull = object : Runnable {
+        override fun run() {
+            val d = focusTarget - focusNow
+            focusNow = if (abs(d) < 0.002f) focusTarget else focusNow + d * 0.16f
+            pushOptions()
+            refreshFocusLabel()
+            if (focusNow != focusTarget) ui.postDelayed(this, 33)
+        }
+    }
+    private val focusDiopters get() = minFocusDiopters * focusNow * focusNow
+
+    // Exposure aids, read from a small copy of the viewfinder a few times a second.
+    private var assists = Assists()
+    private val assistExec = Executors.newSingleThreadExecutor()
+    @Volatile private var analysing = false
+    private var zebraPhase = 0
+    private var autoIso = 0
+    private var cameraChars: CameraCharacteristics? = null
+    private val grabber = object : Runnable {
+        override fun run() { grabFrame(); ui.postDelayed(this, 160) }
+    }
+
+    // Microphone choice (applies to the meter and 8K; CameraX follows Android's routing).
+    private val audio by lazy { getSystemService(AudioManager::class.java) }
+    private var micDevice: AudioDeviceInfo? = null
     private val sensors by lazy { getSystemService(SensorManager::class.java) }
     private val gravity = object : SensorEventListener {
         override fun onSensorChanged(e: SensorEvent) {
@@ -178,8 +225,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 // Recorded files carry the phone's orientation, so landscape clips play landscape.
                 if (recording == null) videoCapture?.targetRotation = rot
+                val turned = deviceDeg != rot * 90
                 deviceDeg = rot * 90
                 updateSkyFrame()
+                if (turned && assists.desqueeze > 1f) applyDesqueeze()
             }
         }
     }
@@ -201,7 +250,6 @@ class MainActivity : AppCompatActivity() {
             insets
         }
         b.timer.text = "00:00:00"
-        b.readout.text = cell("ISO  SHUT", "--")
 
         b.record.setOnClickListener { it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); toggleRecording() }
         b.settings.setOnClickListener { if (recording == null) SettingsSheet(this).show() }
@@ -259,6 +307,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         if (choice.quality == Q8K.name && hiRes == null && provider != null) bindBest()
         startMic()
+        ui.removeCallbacks(grabber); ui.post(grabber)
         orientation.enable()
         sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { sensors?.registerListener(gravity, it, SensorManager.SENSOR_DELAY_UI) }
     }
@@ -267,6 +316,7 @@ class MainActivity : AppCompatActivity() {
         orientation.disable()
         sensors?.unregisterListener(gravity)
         mic.stop()
+        ui.removeCallbacks(grabber)
         recording?.stop()
         if (hiRes != null) { if (hiRes!!.recording) hiResStopped(); stop8K() }
     }
@@ -396,7 +446,14 @@ class MainActivity : AppCompatActivity() {
             override fun onSaved(uri: android.net.Uri) {
                 ui.post { Clips.add(this@MainActivity, uri, active?.summary ?: "8K"); toast("Saved to Movies › SI Camera"); refreshStorage() }
             }
-        }).also { it.start() }
+        }).also {
+            it.profile = Profile.of(choice.profile)
+            it.mic = micDevice
+            if (focusMode == FocusMode.MANUAL) it.focusDiopters = focusDiopters
+            it.start()
+        }
+        cameraChars = runCatching { getSystemService(android.hardware.camera2.CameraManager::class.java).getCameraCharacteristics(cam.id) }.getOrNull()
+        readFocusRange()
         active = Active(cam, Q8K, HDR_MODES.last(), fps, Q8K.w, Q8K.h, bps, false)
         b.overlay.videoW = Q8K.w; b.overlay.videoH = Q8K.h; b.overlay.invalidate()
         b.zoom.label = "1.0×"; b.zoom.value = 0f
@@ -550,7 +607,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     fun applyChoice(c: Choice) {
+        val onlyProfile = c.copy(profile = choice.profile) == choice
         choice = c
+        if (onlyProfile) { c.save(this); applyControls(); return }
         bindBest()
     }
 
@@ -632,8 +691,15 @@ class MainActivity : AppCompatActivity() {
     private fun setupFocusGestures() {
         val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
-            override fun onSingleTapUp(e: MotionEvent): Boolean { focus(e.x, e.y, lock = false); return true }
-            override fun onLongPress(e: MotionEvent) { focus(e.x, e.y, lock = true) }
+            override fun onSingleTapUp(e: MotionEvent): Boolean {
+                when (focusMode) {
+                    FocusMode.MANUAL -> toast("Manual focus: drag the slider on the left. Change it with the FOCUS button.")
+                    FocusMode.TAP_LOCK -> if (focusLocked) unlockFocus() else focus(e.x, e.y, lock = true)
+                    FocusMode.AUTO -> focus(e.x, e.y, lock = false)
+                }
+                return true
+            }
+            override fun onLongPress(e: MotionEvent) { if (focusMode != FocusMode.MANUAL) focus(e.x, e.y, lock = true) }
         })
         b.preview.setOnTouchListener { _, e -> detector.onTouchEvent(e) }
     }
@@ -652,7 +718,50 @@ class MainActivity : AppCompatActivity() {
         ui.removeCallbacksAndMessages("ring")
         ui.postDelayed({ b.focusRing.visibility = View.GONE }, "ring", 1200)
         refreshHud()
-        if (lock) toast("Focus and exposure locked. Tap anywhere to unlock.")
+        refreshModeChips()
+        if (lock) toast(if (focusMode == FocusMode.TAP_LOCK) "Focus and exposure locked. Tap again to unlock." else "Focus and exposure locked. Tap anywhere to unlock.")
+    }
+
+    private fun unlockFocus() {
+        camera?.cameraControl?.cancelFocusAndMetering()
+        focusLocked = false
+        refreshHud()
+        refreshModeChips()
+        toast("Focus unlocked.")
+    }
+
+    private fun readFocusRange() {
+        val ch = cameraChars
+        minFocusDiopters = ch?.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        focusCalibrated = ch?.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION) !=
+            CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED
+        val caps = ch?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+        if (CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR !in caps) minFocusDiopters = 0f
+        if (minFocusDiopters <= 0f && focusMode == FocusMode.MANUAL) focusMode = FocusMode.AUTO
+        b.focus.visibility = if (focusMode == FocusMode.MANUAL) View.VISIBLE else View.GONE
+    }
+
+    private fun setFocusMode(m: FocusMode) {
+        if (m == FocusMode.MANUAL && minFocusDiopters <= 0f) { toast("This lens doesn't allow manual focus."); return }
+        if (focusLocked) { camera?.cameraControl?.cancelFocusAndMetering(); focusLocked = false }
+        focusMode = m
+        prefs.edit().putString("focus", m.name).apply()
+        b.focus.visibility = if (m == FocusMode.MANUAL) View.VISIBLE else View.GONE
+        b.focus.value = focusTarget
+        refreshFocusLabel()
+        applyControls()
+        refreshHud()
+    }
+
+    private fun refreshFocusLabel() {
+        val d = focusDiopters
+        b.focus.label = when {
+            d < 0.02f -> "∞"
+            !focusCalibrated -> "${Math.round(focusNow * 100)}%"
+            1 / d >= 10 -> "${Math.round(1 / d)}m"
+            1 / d >= 1 -> String.format(Locale.US, "%.1fm", 1 / d)
+            else -> "${Math.round(100 / d)}cm"
+        }
     }
 
     // ---------------------------------------------------------------- HUD
@@ -753,23 +862,34 @@ class MainActivity : AppCompatActivity() {
                     d.dismiss(); wb = all[i]; prefs.edit().putString("wb", wb.name).apply(); applyControls()
                 }.show()
         }
-        b.guides.setOnClickListener { v ->
-            val m = PopupMenu(this, v)
-            val items = listOf("Centre mark" to "ovCenter", "Rule of thirds" to "ovThirds", "Safe areas" to "ovSafe", "Level" to "ovLevel")
-            items.forEachIndexed { i, (label, key) ->
-                m.menu.add(0, i, i, label).apply { isCheckable = true; isChecked = prefs.getBoolean(key, key != "ovSafe") }
-            }
-            m.setOnMenuItemClickListener { it ->
-                val key = items[it.itemId].second
-                val on = !it.isChecked
-                prefs.edit().putBoolean(key, on).apply()
-                when (key) { "ovCenter" -> b.overlay.center = on; "ovThirds" -> b.overlay.thirds = on; "ovSafe" -> b.overlay.safe = on; else -> b.overlay.level = on }
-                b.overlay.invalidate()
-                refreshModeChips()
-                true
-            }
-            m.show()
+        b.guides.setOnClickListener { showAssists() }
+        assists = Assists(
+            zebra = prefs.getInt("zebra", 0), falseColour = prefs.getBoolean("falseColour", false),
+            peaking = prefs.getBoolean("peaking", false), scope = prefs.getInt("scope", 0),
+            desqueeze = prefs.getFloat("desqueeze", 1f),
+        )
+        b.scope.mode = assists.scope
+        applyDesqueeze()
+        focusMode = runCatching { FocusMode.valueOf(prefs.getString("focus", "AUTO")!!) }.getOrDefault(FocusMode.AUTO)
+        focusTarget = prefs.getFloat("focusPos", 0f); focusNow = focusTarget
+        b.focus.vertical = true
+        b.focus.value = focusTarget
+        b.focus.onChange = { v ->
+            focusTarget = v
+            prefs.edit().putFloat("focusPos", v).apply()
+            ui.removeCallbacks(focusPull); ui.post(focusPull)
         }
+        b.focus.onReset = { b.focus.value = 0f; b.focus.onChange?.invoke(0f) }
+        refreshFocusLabel()
+        b.focusMode.setOnClickListener {
+            val modes = FocusMode.entries
+            AlertDialog.Builder(this).setTitle("Focus")
+                .setSingleChoiceItems(modes.map { it.label }.toTypedArray(), modes.indexOf(focusMode)) { d, i ->
+                    d.dismiss(); setFocusMode(modes[i])
+                }.show()
+        }
+        b.vu.setOnClickListener { if (recording == null && hiRes?.recording != true) showMics() }
+        restoreMic()
         b.clips.setOnClickListener { showClips() }
         liveLook = runCatching { Look.valueOf(prefs.getString("look", "NATURAL")!!) }.getOrDefault(Look.NATURAL)
         bakeLook = prefs.getBoolean("bakeLook", false)
@@ -792,6 +912,7 @@ class MainActivity : AppCompatActivity() {
             when (m) {
                 ExpMode.NATIVE -> expValue = logPos(shutterNs.toDouble() * isoNow / iso.lower, exp.lower.toDouble(), maxExp.toDouble())
                 ExpMode.S180 -> expValue = logPos(isoNow.toDouble() * shutterNs / (1e9 / (2 * fps)), iso.lower.toDouble(), iso.upper.toDouble())
+                ExpMode.S180A -> { expValue = 0.5f; autoIso = (isoNow.toDouble() * shutterNs / (1e9 / (2 * fps))).toInt().coerceIn(iso.lower, iso.upper) }
                 ExpMode.AUTO -> expValue = 0.5f
             }
         } else expValue = 0.5f
@@ -809,16 +930,30 @@ class MainActivity : AppCompatActivity() {
         val caps = c2.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) && isoRange != null && expRange != null
         if (!manualSensor && expMode != ExpMode.AUTO) { expMode = ExpMode.AUTO; expValue = 0.5f }
+        cameraChars = runCatching { getSystemService(android.hardware.camera2.CameraManager::class.java).getCameraCharacteristics(cam.id) }.getOrNull()
+        lastEvIndex = Int.MIN_VALUE
+        autoIso = 0
+        readFocusRange()
     }
 
-    @OptIn(ExperimentalCamera2Interop::class)
     private fun applyControls() {
+        pushOptions()
+        refreshModeChips()
+        refreshReadout()
+    }
+
+    /** Sends exposure, white balance, focus and profile to the camera. Cheap enough to call
+     *  every frame of a focus pull. */
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun pushOptions() {
+        val profile = Profile.of(choice.profile)
         hiRes?.let { h ->
             // 8K runs auto exposure with the slider as exposure compensation.
             h.awbMode = wb.mode; h.awbLock = wb == Wb.LOCK
             h.evIndex = Math.round(h.evRange.lower + expValue * (h.evRange.upper - h.evRange.lower))
+            h.focusDiopters = if (focusMode == FocusMode.MANUAL) focusDiopters else null
+            h.profile = profile
             h.repeat()
-            refreshModeChips(); refreshReadout()
             return
         }
         val cam = camera ?: return
@@ -832,29 +967,56 @@ class MainActivity : AppCompatActivity() {
             val st = cam.cameraInfo.exposureState
             if (st.isExposureCompensationSupported) {
                 val r = st.exposureCompensationRange
-                cam.cameraControl.setExposureCompensationIndex(Math.round(r.lower + expValue * (r.upper - r.lower)))
+                val idx = Math.round(r.lower + expValue * (r.upper - r.lower))
+                if (idx != lastEvIndex) { lastEvIndex = idx; cam.cameraControl.setExposureCompensationIndex(idx) }
             }
         } else {
             val frame = 1_000_000_000L / fps
             val maxExp = minOf(exp.upper, frame)
             o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             o.setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION, frame)
-            if (expMode == ExpMode.NATIVE) {
-                o.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso.lower)
-                o.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, logLerp(exp.lower.toDouble(), maxExp.toDouble(), expValue).toLong())
-            } else {
-                val half = (frame / 2).coerceIn(exp.lower, maxExp)
-                o.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, half)
-                o.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, logLerp(iso.lower.toDouble(), iso.upper.toDouble(), expValue).toInt())
+            when (expMode) {
+                ExpMode.NATIVE -> {
+                    o.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, iso.lower)
+                    o.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, logLerp(exp.lower.toDouble(), maxExp.toDouble(), expValue).toLong())
+                }
+                ExpMode.S180A -> {
+                    o.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, (frame / 2).coerceIn(exp.lower, maxExp))
+                    if (autoIso <= 0) autoIso = (isoNow.takeIf { it > 0 } ?: iso.lower)
+                    o.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, autoIso.coerceIn(iso.lower, iso.upper))
+                }
+                else -> {
+                    o.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, (frame / 2).coerceIn(exp.lower, maxExp))
+                    o.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, logLerp(iso.lower.toDouble(), iso.upper.toDouble(), expValue).toInt())
+                }
             }
         }
+        if (focusMode == FocusMode.MANUAL && minFocusDiopters > 0f) {
+            o.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+            o.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, focusDiopters)
+        }
+        val ch = cameraChars
+        if (ch != null) applyProfile(profile, { k -> ch.get(k) }, sdr = active?.hdr?.key == "sdr", out = object : ReqSetter {
+            override fun <T : Any> set(key: CaptureRequest.Key<T>, value: T) { o.setCaptureRequestOption(key, value) }
+        })
         Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(o.build())
-        refreshModeChips()
-        refreshReadout()
+    }
+
+    /** 180° lock with auto ISO: nudges ISO so the centre-weighted level meets the slider's target. */
+    private fun autoIsoStep(meanLinear: Float) {
+        if (expMode != ExpMode.S180A || hiRes != null || !manualSensor) return
+        val iso = isoRange ?: return
+        val target = 0.18f * 2f.pow((expValue - 0.5f) * 4f)
+        val cur = if (autoIso > 0) autoIso else isoNow.takeIf { it > 0 } ?: return
+        val ratio = (target / max(meanLinear, 1e-4f)).coerceIn(0.5f, 2f)
+        val next = (cur * ratio.pow(0.6f)).toInt().coerceIn(iso.lower, iso.upper)
+        if (abs(next - cur) > cur * 0.04f) { autoIso = next; pushOptions() }
     }
 
     private fun refreshModeChips() {
-        b.expMode.text = cell("EXPOSURE", expMode.short)
+        refreshExpCell()
+        b.focusMode.text = cell("FOCUS", if (focusLocked && focusMode != FocusMode.MANUAL) "LOCKED" else focusMode.short,
+            if (focusMode == FocusMode.MANUAL || focusLocked) R.color.accent1 else R.color.label)
         b.wbMode.text = cell("WHITE BAL", wb.short)
         val lookName = if (liveLook == Look.NATURAL) "OFF" else liveLook.label.uppercase()
         b.lookMode.text = when {
@@ -863,16 +1025,14 @@ class MainActivity : AppCompatActivity() {
             else -> cell("LOOK", lookName, if (liveLook == Look.NATURAL) R.color.label else R.color.accent1)
         }
         b.sky.text = cell("SKY", if (sky) "ON" else "OFF", if (sky) R.color.accent1 else R.color.label)
-        val guides = listOf(b.overlay.center, b.overlay.thirds, b.overlay.safe, b.overlay.level).count { it }
-        b.guides.text = cell("GUIDES", if (guides == 0) "OFF" else "$guides ON")
+        val on = listOf(b.overlay.center, b.overlay.thirds, b.overlay.safe, b.overlay.level).count { it } +
+            listOf(assists.zebra > 0, assists.falseColour, assists.peaking, assists.scope > 0, assists.desqueeze > 1f).count { it }
+        b.guides.text = cell("ASSIST", if (on == 0) "OFF" else "$on ON")
         b.exposure.value = expValue
     }
 
     private fun refreshReadout() {
-        if (isoNow > 0 && shutterNs > 0) {
-            b.readout.visibility = View.VISIBLE
-            b.readout.text = cell("ISO  SHUT", "$isoNow 1/${Math.round(1e9 / shutterNs)}")
-        }
+        refreshExpCell()
         b.exposure.label = when (expMode) {
             ExpMode.AUTO -> {
                 val st = camera?.cameraInfo?.exposureState
@@ -883,7 +1043,14 @@ class MainActivity : AppCompatActivity() {
             }
             ExpMode.NATIVE -> if (shutterNs > 0) "1/${Math.round(1e9 / shutterNs)}" else "SHUTTER"
             ExpMode.S180 -> "ISO $isoNow"
+            ExpMode.S180A -> String.format(Locale.US, "EV %+.1f", (expValue - 0.5f) * 4f)
         }
+    }
+
+    /** One cell for exposure: the mode on top, live ISO and shutter underneath. */
+    private fun refreshExpCell() {
+        val live = if (isoNow > 0 && shutterNs > 0) "$isoNow 1/${Math.round(1e9 / shutterNs)}" else "--"
+        b.expMode.text = cell("EXP · ${expMode.short}", live, if (expMode == ExpMode.AUTO) R.color.label else R.color.accent1)
     }
 
     private val graded get() = liveLook != Look.NATURAL || sky
@@ -930,6 +1097,182 @@ class MainActivity : AppCompatActivity() {
                 d.dismiss()
                 if (i < looks.size) setLook(looks[i], bakeLook) else setLook(liveLook, !bakeLook)
             }.show()
+    }
+
+    // ---------------------------------------------------------------- Assists
+
+    /** Guides and exposure aids in one list, so the screen only shows what's switched on. */
+    private fun showAssists() {
+        val labels = arrayOf(
+            "Centre mark", "Rule of thirds", "Safe areas", "Level",
+            "Zebras at 95% (clipping)", "Zebras at 70% (skin)", "False colour",
+            "Focus peaking", "Histogram", "Waveform",
+        )
+        fun state() = booleanArrayOf(
+            b.overlay.center, b.overlay.thirds, b.overlay.safe, b.overlay.level,
+            assists.zebra == 95, assists.zebra == 70, assists.falseColour,
+            assists.peaking, assists.scope == 1, assists.scope == 2,
+        )
+        val dlg = AlertDialog.Builder(this).setTitle("Assist")
+            .setMultiChoiceItems(labels, state()) { d, i, on ->
+                when (i) {
+                    0 -> b.overlay.center = on
+                    1 -> b.overlay.thirds = on
+                    2 -> b.overlay.safe = on
+                    3 -> b.overlay.level = on
+                    4 -> assists = assists.copy(zebra = if (on) 95 else 0)
+                    5 -> assists = assists.copy(zebra = if (on) 70 else 0)
+                    6 -> assists = assists.copy(falseColour = on)
+                    7 -> assists = assists.copy(peaking = on)
+                    8 -> assists = assists.copy(scope = if (on) 1 else 0)
+                    9 -> assists = assists.copy(scope = if (on) 2 else 0)
+                }
+                // Zebra levels and the two scopes are either/or: keep the ticks honest.
+                val lv = (d as AlertDialog).listView
+                state().forEachIndexed { k, v -> lv.setItemChecked(k, v) }
+                saveAssists()
+            }
+            .setNeutralButton("Anamorphic") { _, _ -> showDesqueeze() }
+            .setPositiveButton("Done", null)
+            .create()
+        dlg.show()
+    }
+
+    private fun showDesqueeze() {
+        val factors = listOf(1f, 1.33f, 1.5f, 1.8f, 2f)
+        val labels = listOf("Off") + factors.drop(1).map { "${it}× desqueeze" }
+        AlertDialog.Builder(this).setTitle("Anamorphic preview")
+            .setSingleChoiceItems(labels.toTypedArray(), factors.indexOf(assists.desqueeze).coerceAtLeast(0)) { d, i ->
+                d.dismiss()
+                assists = assists.copy(desqueeze = factors[i])
+                saveAssists()
+                if (i > 0) toast("Preview desqueezed ${factors[i]}×. The clip itself is recorded unsqueezed, as the lens made it.", long = true)
+            }.show()
+    }
+
+    private fun saveAssists() {
+        prefs.edit()
+            .putBoolean("ovCenter", b.overlay.center).putBoolean("ovThirds", b.overlay.thirds)
+            .putBoolean("ovSafe", b.overlay.safe).putBoolean("ovLevel", b.overlay.level)
+            .putInt("zebra", assists.zebra).putBoolean("falseColour", assists.falseColour)
+            .putBoolean("peaking", assists.peaking).putInt("scope", assists.scope)
+            .putFloat("desqueeze", assists.desqueeze).apply()
+        b.overlay.invalidate()
+        b.scope.mode = assists.scope
+        if (!assists.needsPixels) b.assist.show(null)
+        applyDesqueeze()
+        refreshModeChips()
+    }
+
+    /** An anamorphic lens squeezes the width; the preview narrows the height to match, so the
+     *  whole frame still fits. The video's width runs along the screen's long side. */
+    private fun applyDesqueeze() {
+        val f = assists.desqueeze.coerceAtLeast(1f)
+        val landscape = deviceDeg == 90 || deviceDeg == 270
+        for (v in listOf(b.preview, b.hires, b.assist, b.overlay)) {
+            v.scaleX = if (landscape) 1f / f else 1f
+            v.scaleY = if (landscape) 1f else 1f / f
+        }
+    }
+
+    /** Copies a small frame from the viewfinder and works out the aids off the main thread. */
+    private fun grabFrame() {
+        val needIso = expMode == ExpMode.S180A && hiRes == null && camera != null
+        if ((!assists.needsPixels && !needIso) || analysing) return
+        val hi = hiRes
+        val src: Bitmap
+        val video: Rect
+        val dest: android.graphics.RectF?
+        if (hi != null) {
+            if (!b.hires.isAvailable) return
+            // The texture's picture, upright, squeezed into the bitmap: all of it is video.
+            src = b.hires.getBitmap(270, 480) ?: return
+            video = Rect(0, 0, src.width, src.height)
+            dest = b.overlay.videoRect()
+        } else {
+            val full = b.preview.bitmap ?: return
+            val w = 400; val h = max(1, full.height * w / full.width)
+            val vr = b.overlay.videoRect()
+            val k = w.toFloat() / full.width
+            video = Rect((vr.left * k).toInt(), (vr.top * k).toInt(), (vr.right * k).toInt(), (vr.bottom * k).toInt())
+            src = Bitmap.createScaledBitmap(full, w, h, true)
+            if (src !== full) full.recycle()
+            dest = null
+        }
+        analysing = true
+        val a = assists
+        val phase = zebraPhase++
+        val orient = deviceDeg
+        assistExec.execute {
+            val f = runCatching { AssistMath.analyse(src, a, video, phase, orient) }.getOrNull()
+            src.recycle()
+            ui.post {
+                analysing = false
+                if (f == null) return@post
+                if (assists.zebra > 0 || assists.falseColour || assists.peaking) b.assist.show(f.overlay, dest) else { f.overlay?.recycle(); b.assist.show(null) }
+                if (assists.scope > 0) b.scope.show(f)
+                autoIsoStep(f.meanLinear)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Microphone
+
+    private fun inputMics(): List<AudioDeviceInfo> {
+        val ok = mutableSetOf(AudioDeviceInfo.TYPE_BUILTIN_MIC, AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO)
+        if (Build.VERSION.SDK_INT >= 31) ok += AudioDeviceInfo.TYPE_BLE_HEADSET
+        return audio.getDevices(AudioManager.GET_DEVICES_INPUTS).filter { it.type in ok }.distinctBy { it.type to it.productName.toString() }
+    }
+
+    private fun micName(d: AudioDeviceInfo?): String = when (d?.type) {
+        null -> "Automatic (Android picks; a USB-C mic wins when plugged in)"
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "Phone's microphones"
+        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB-C: ${d.productName}"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "Wired: ${d.productName}"
+        else -> "Bluetooth: ${d.productName} (call quality)"
+    }
+
+    private fun micTag(d: AudioDeviceInfo?): String = when (d?.type) {
+        null -> "AUD"
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> "INT"
+        AudioDeviceInfo.TYPE_USB_DEVICE, AudioDeviceInfo.TYPE_USB_HEADSET -> "USB"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> "EXT"
+        else -> "BT"
+    }
+
+    private fun showMics() {
+        val mics = listOf<AudioDeviceInfo?>(null) + inputMics()
+        AlertDialog.Builder(this).setTitle("Microphone")
+            .setSingleChoiceItems(mics.map { micName(it) }.toTypedArray(), mics.indexOfFirst { it?.id == micDevice?.id }.coerceAtLeast(0)) { d, i ->
+                d.dismiss()
+                setMic(mics[i])
+                prefs.edit().putInt("micType", mics[i]?.type ?: 0).apply()
+            }
+            .show()
+        toast("Android doesn't let apps set mic gain: use the mic's own gain and watch the meter. 4K clips follow Android's mic routing; the meter and 8K use your pick.", long = true)
+    }
+
+    private fun setMic(d: AudioDeviceInfo?) {
+        micDevice = d
+        b.vu.caption = micTag(d)
+        if (Build.VERSION.SDK_INT >= 31) {
+            val bt = d != null && (d.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || d.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+            runCatching {
+                if (bt) audio.availableCommunicationDevices.firstOrNull { it.productName == d!!.productName }?.let { audio.setCommunicationDevice(it) }
+                else audio.clearCommunicationDevice()
+            }
+        }
+        hiRes?.mic = d
+        mic.switchTo(d)
+    }
+
+    private fun restoreMic() {
+        val t = prefs.getInt("micType", 0)
+        val d = if (t == 0) null else inputMics().firstOrNull { it.type == t }
+        micDevice = d
+        mic.preferred = d
+        b.vu.caption = micTag(d)
     }
 
     private fun showClips() {

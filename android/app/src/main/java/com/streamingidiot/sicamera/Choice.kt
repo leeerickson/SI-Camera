@@ -2,7 +2,11 @@ package com.streamingidiot.sicamera
 
 import android.content.Context
 import androidx.camera.core.DynamicRange
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.TonemapCurve
 import androidx.camera.video.Quality
+import kotlin.math.ln
 
 /** The user's choices. `null` means "the best this phone can do". */
 data class Choice(
@@ -11,13 +15,15 @@ data class Choice(
     val fps: Int? = null,
     val hdr: String? = null,          // HDR key, see HDR_MODES
     val stabilization: Boolean = true,
-    val bitrate: String = "max",      // "max" (0.3 bits/pixel) or "high" (0.18)
+    val bitrate: String = "max",      // "extreme" (0.5 bits/pixel), "max" (0.3) or "high" (0.18)
+    val profile: String = "standard", // see Profile
 ) {
     fun save(ctx: Context) {
         ctx.getSharedPreferences("choice", Context.MODE_PRIVATE).edit().apply {
             putString("cameraId", cameraId); putString("quality", quality)
             putInt("fps", fps ?: 0); putString("hdr", hdr)
             putBoolean("stab", stabilization); putString("bitrate", bitrate)
+            putString("profile", profile)
         }.apply()
     }
 
@@ -31,6 +37,7 @@ data class Choice(
                 hdr = p.getString("hdr", null),
                 stabilization = p.getBoolean("stab", true),
                 bitrate = p.getString("bitrate", "max") ?: "max",
+                profile = p.getString("profile", "standard") ?: "standard",
             )
         }
     }
@@ -62,7 +69,58 @@ val Q8K = QualityInfo(Quality.UHD, "8K", "8K (7680×4320)", 7680, 4320)
 
 /** Bits per pixel per frame asked of the encoder; phones default to roughly 0.1. */
 fun targetBitrate(w: Int, h: Int, fps: Int, hdr: Boolean, level: String): Int {
-    val bpp = if (level == "max") 0.30 else 0.18
+    val bpp = when (level) { "extreme" -> 0.50; "max" -> 0.30; else -> 0.18 }
     val bits = w.toDouble() * h * fps * bpp * (if (hdr) 1.0 else 1.15)
     return bits.coerceIn(16_000_000.0, 400_000_000.0).toInt()
+}
+
+/** Bitrate levels for Settings. */
+val BITRATES = listOf(
+    "extreme" to "Extreme (largest files)",
+    "max" to "Maximum",
+    "high" to "High (smaller files)",
+)
+
+/**
+ * Picture profiles. Phones don't give apps a true Log, so Flat is built from what Camera2
+ * offers: sharpening off, light noise reduction and, in SDR, a log-style tone curve. HLG HDR
+ * is already a log-style curve at the top, so in HDR Flat keeps HLG and only drops sharpening.
+ */
+enum class Profile(val key: String, val label: String, val short: String) {
+    STANDARD("standard", "Standard (phone processing)", "STD"),
+    NATURAL("natural", "Natural detail (no sharpening)", "NATURAL"),
+    FLAT("flat", "Flat, log-style (for grading)", "FLAT");
+
+    companion object { fun of(key: String) = entries.firstOrNull { it.key == key } ?: STANDARD }
+}
+
+/** Something a capture request option can be written to (CameraX options or a Camera2 builder). */
+interface ReqSetter { fun <T : Any> set(key: CaptureRequest.Key<T>, value: T) }
+
+/** Writes the profile's options. [sdr] says whether the tone curve may be replaced. */
+fun applyProfile(p: Profile, chars: (CameraCharacteristics.Key<IntArray>) -> IntArray?, sdr: Boolean, out: ReqSetter) {
+    if (p == Profile.STANDARD) return
+    val edges = chars(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: intArrayOf()
+    if (CaptureRequest.EDGE_MODE_OFF in edges) out.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
+    val nr = chars(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: intArrayOf()
+    if (CaptureRequest.NOISE_REDUCTION_MODE_FAST in nr) out.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
+    if (p == Profile.FLAT && sdr) {
+        val tm = chars(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES) ?: intArrayOf()
+        if (CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE in tm) {
+            out.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE)
+            out.set(CaptureRequest.TONEMAP_CURVE, FLAT_CURVE)
+        }
+    }
+}
+
+/** y = 0.04 + 0.96 * log2(1 + 40x) / log2(41): lifted blacks, long highlight roll-off. */
+private val FLAT_CURVE: TonemapCurve by lazy {
+    val n = 32
+    val pts = FloatArray(n * 2)
+    for (i in 0 until n) {
+        val x = i / (n - 1f)
+        pts[i * 2] = x
+        pts[i * 2 + 1] = (0.04 + 0.96 * ln(1.0 + 40 * x) / ln(41.0)).toFloat()
+    }
+    TonemapCurve(pts, pts.copyOf(), pts.copyOf())
 }

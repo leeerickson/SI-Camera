@@ -16,6 +16,8 @@ import kotlin.math.max
  */
 class MicMeter(private val onLevel: (Float) -> Unit) {
     @Volatile private var running = false
+    /** The mic to listen to; null lets Android choose (it picks a plugged-in USB mic itself). */
+    @Volatile var preferred: android.media.AudioDeviceInfo? = null
     private var worker: Thread? = null
 
     @SuppressLint("MissingPermission")
@@ -29,6 +31,7 @@ class MicMeter(private val onLevel: (Float) -> Unit) {
                 AudioRecord(MediaRecorder.AudioSource.CAMCORDER, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, max(min, 4096) * 2)
             }.getOrNull()
             if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) { rec?.release(); running = false; return@thread }
+            preferred?.let { rec.preferredDevice = it }
             val buf = ShortArray(rate / 25)   // 40 ms blocks
             runCatching {
                 rec.startRecording()
@@ -43,6 +46,12 @@ class MicMeter(private val onLevel: (Float) -> Unit) {
             }
             rec.release()
         }
+    }
+
+    /** Restarts on a different mic. */
+    fun switchTo(dev: android.media.AudioDeviceInfo?) {
+        preferred = dev
+        if (running) { stop(); start() }
     }
 
     fun stop() {
