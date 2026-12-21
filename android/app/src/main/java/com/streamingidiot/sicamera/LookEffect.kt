@@ -174,7 +174,7 @@ vec3 applyLook(vec3 x) {
   if (uLook == 1) {          // Crisp
     x = contrast(x, 1.14); x = vibrance(x, 0.16); x = saturate3(x, 1.03);
   } else if (uLook == 2) {   // Film
-    x = contrast(x, 0.96); x = shoulder(x, 1.2, 3.0);
+    x = contrast(x, 1.06); x = shoulder(x, 1.2, 3.0);
     float s = stops(luma(x));
     float sh = clamp((-1.5 - s) / 3.0, 0.0, 1.0);
     float mid = clamp(1.0 - abs(s) / 3.0, 0.0, 1.0);
@@ -183,8 +183,7 @@ vec3 applyLook(vec3 x) {
     x.g += 0.07 * skin;
     x.r += 0.12 * max(0.0, x.g - max(x.r, x.b));
     float hl = clamp((s - 1.5) / 3.0, 0.0, 1.0);
-    x = saturate3(x, 1.0 - 0.22 * hl);
-    x += vec3(0.0025);
+    x = saturate3(x, 1.08 - 0.18 * hl);   // rich colour; only the brightest highlights thin out
   } else if (uLook == 3) {   // Polaroid '80s
     x = contrast(x, 0.85); x = shoulder(x, 1.0, 1.6);
     vec3 o = x;   // instant-film dyes: blue skies go cyan, greens olive, reds orange
@@ -246,7 +245,7 @@ vec4 filmTexture(vec2 uv, vec4 c) {
     glow += s3 * glowKey(s3);
   }
   vec3 soft = mix(c.rgb, acc / wsum, 0.75);
-  return vec4(soft + glow / 8.0 * 0.10, c.a);
+  return vec4(soft + glow / 8.0 * 0.05, c.a);
 }
 
 void main() {

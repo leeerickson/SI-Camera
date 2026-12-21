@@ -62,8 +62,8 @@ enum Look: String, CaseIterable, Identifiable {
             x = vibrance(x, 0.16)
             x = saturate(x, 1.03)
         case .film:
-            // Gentle contrast and a long, early shoulder: the "buttery" ARRI roll-off.
-            x = contrast(x, 0.96)
+            // Rich, filmic contrast with a long, early shoulder: the "buttery" ARRI roll-off.
+            x = contrast(x, 1.06)
             x = shoulder(x, knee: 1.2, range: 3.0)
             let s = stops(luma(x))
             // Warm mids, slightly teal deep shadows.
@@ -75,10 +75,9 @@ enum Look: String, CaseIterable, Identifiable {
             x.y += 0.07 * skin
             // Greens lean olive.
             x.x += 0.12 * max(0, x.y - max(x.x, x.z))
-            // Only the brightest highlights lose a little colour.
+            // Rich colour; only the brightest highlights thin out. Blacks stay black (no lift).
             let hl = clamp01((s - 1.5) / 3.0)
-            x = saturate(x, 1.0 - 0.22 * hl)
-            x += SIMD3(repeating: 0.0025)   // soft toe
+            x = saturate(x, 1.08 - 0.18 * hl)
         case .polaroid:
             x = contrast(x, 0.85)
             x = shoulder(x, knee: 1.0, range: 1.6)
@@ -261,8 +260,8 @@ struct LookRenderer {
         guard let b = bright.outputImage else { return soft }
         let glow = CIFilter.colorMatrix()
         glow.inputImage = b.applyingGaussianBlur(sigma: Double(6 * s))
-        glow.rVector = CIVector(x: 0.10, y: 0, z: 0, w: 0); glow.gVector = CIVector(x: 0, y: 0.10, z: 0, w: 0)
-        glow.bVector = CIVector(x: 0, y: 0, z: 0.10, w: 0); glow.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
+        glow.rVector = CIVector(x: 0.05, y: 0, z: 0, w: 0); glow.gVector = CIVector(x: 0, y: 0.05, z: 0, w: 0)
+        glow.bVector = CIVector(x: 0, y: 0, z: 0.05, w: 0); glow.aVector = CIVector(x: 0, y: 0, z: 0, w: 0)
         let add = CIFilter.additionCompositing()
         add.inputImage = glow.outputImage; add.backgroundImage = soft
         return add.outputImage?.cropped(to: e) ?? soft
