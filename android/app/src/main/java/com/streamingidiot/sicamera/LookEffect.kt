@@ -180,13 +180,13 @@ vec3 applyLook(vec3 x) {
   return max(x, vec3(0.0));
 }
 
-// Graduated sky: 75% strength at the very top, easing off all the way down to nothing a bit
-// over half way, with no edge anywhere (a long eased fade, not a line).
+// Graduated sky: 75% strength (25% see-through) at the very top, easing off to nothing
+// near the bottom of the frame, with no edge anywhere (a long eased fade, not a line).
 vec3 grade(vec3 x) {
   vec3 g = applyLook(x);
   if (uSky == 1) {
     float t = dot(vTexSamplingCoord - 0.5, uUp) + 0.5;   // 0 at the bottom, 1 at the top
-    float amt = 0.75 * pow(smoothstep(0.42, 1.0, t), 1.6);
+    float amt = 0.75 * pow(smoothstep(0.12, 1.0, t), 1.3);
     if (amt > 0.001) g = mix(g, applyLook(skyFilter(x)), amt);
   }
   return g;
