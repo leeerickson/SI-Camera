@@ -278,6 +278,7 @@ class MainActivity : AppCompatActivity() {
         setupFocusGestures()
         watchThermal()
         setupControls()
+        Baker.onStatus = { msg -> ui.post { toast(msg, long = true) } }
         if (isLandscape) applyOrientationLayout()
         b.hires.addOnLayoutChangeListener { _, l, t, r, bt, ol, ot, or, ob ->
             if (r - l != or - ol || bt - t != ob - ot) hiRes?.fitPreview()
@@ -472,7 +473,8 @@ class MainActivity : AppCompatActivity() {
             }
             override fun onError(msg: String) { ui.post { hiResStopped(); toast(msg, long = true) } }
             override fun onSaved(uri: android.net.Uri) {
-                ui.post { Clips.add(this@MainActivity, uri, active?.summary ?: "8K"); toast("Saved to Movies › SI Camera"); refreshStorage() }
+                ui.post { Clips.add(this@MainActivity, uri, active?.summary ?: "8K"); toast("Saved to Movies › SI Camera"); refreshStorage()
+                    if (bakeLook && graded) Baker.enqueue(this@MainActivity, uri, liveLook, sky, active?.summary ?: "8K") }
             }
         }).also {
             it.profile = Profile.of(choice.profile)
@@ -712,6 +714,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     Clips.add(this, ev.outputResults.outputUri, active?.summary ?: "CLIP")
                     toast("Saved to Movies › SI Camera")
+                    if (bakeLook && graded) Baker.enqueue(this, ev.outputResults.outputUri, liveLook, sky, active?.summary ?: "CLIP")
                 }
                 refreshStorage()
             }
@@ -1117,7 +1120,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun makeLookEffect(): Media3Effect? {
         if (!graded) return null
-        val targets = if (bakeLook) CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE else CameraEffect.PREVIEW
+        // Viewfinder only: a live effect on the recording isn't reliable on phones (and can cost
+        // resolution). "Record with the look" grades each clip right after it's saved (Baker).
+        val targets = CameraEffect.PREVIEW
         return Media3Effect(this, targets, ContextCompat.getMainExecutor(this)) { t ->
             lookUnavailable = true; refreshModeChips()
             toast("Live look stopped: ${t.message}", long = true)
@@ -1131,7 +1136,7 @@ class MainActivity : AppCompatActivity() {
         val wasGraded = graded
         val bakeChanged = bake != bakeLook
         liveLook = look; bakeLook = bake; sky = skyOn
-        val rebind = bakeChanged || wasGraded != graded || (graded && lookEffect == null)
+        val rebind = wasGraded != graded || (graded && lookEffect == null)
         prefs.edit().putString("look", look.name).putBoolean("bakeLook", bake).putBoolean("sky", skyOn).apply()
         if (rebind) bindBest() else lookEffect?.setEffects(listOf(LookEffect(look, skyOn, skyFrame)))
         refreshModeChips()
@@ -1142,7 +1147,7 @@ class MainActivity : AppCompatActivity() {
     private fun showLooks() {
         val looks = Look.entries
         val items = looks.map { "${it.label}: ${it.blurb}" } + listOf(
-            if (bakeLook) "✓ Record with the look (on)" else "Record with the look (off: recording stays clean)")
+            if (bakeLook) "✓ Record with the look and sky (on: each clip also gets a graded copy)" else "Record with the look and sky (off: clips stay clean)")
         AlertDialog.Builder(this).setTitle("Look")
             .setSingleChoiceItems(items.toTypedArray(), looks.indexOf(liveLook)) { d, i ->
                 d.dismiss()
