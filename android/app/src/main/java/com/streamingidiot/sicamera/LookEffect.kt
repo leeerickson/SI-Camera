@@ -179,12 +179,12 @@ vec3 applyLook(vec3 x) {
   return max(x, vec3(0.0));
 }
 
-// Graduated sky: full over the top 15% of the frame, fading to none 45% down.
+// Graduated sky: full over the top 25% of the frame, fading to none 60% down.
 vec3 grade(vec3 x) {
   vec3 g = applyLook(x);
   if (uSky == 1) {
     float t = dot(vTexSamplingCoord - 0.5, uUp) + 0.5;   // 0 at the bottom, 1 at the top
-    float amt = smoothstep(0.55, 0.85, t);
+    float amt = smoothstep(0.40, 0.75, t);
     if (amt > 0.001) g = mix(g, applyLook(skyFilter(x)), amt);
   }
   return g;

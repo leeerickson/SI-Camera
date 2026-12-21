@@ -291,11 +291,11 @@ struct LookRenderer {
             }
             var out = graded(cube)
             if let skyCube {
-                // Graduated sky: full strength over the top 15%, fading to none 45% down
+                // Graduated sky: full strength over the top 25%, fading to none 60% down
                 // (frames here are already upright; Core Image's y runs bottom to top).
                 let ramp = CIFilter.smoothLinearGradient()
-                ramp.point0 = CGPoint(x: e.midX, y: e.maxY - 0.45 * e.height)
-                ramp.point1 = CGPoint(x: e.midX, y: e.maxY - 0.15 * e.height)
+                ramp.point0 = CGPoint(x: e.midX, y: e.maxY - 0.60 * e.height)
+                ramp.point1 = CGPoint(x: e.midX, y: e.maxY - 0.25 * e.height)
                 ramp.color0 = CIColor(red: 0, green: 0, blue: 0)
                 ramp.color1 = CIColor(red: 1, green: 1, blue: 1)
                 let blend = CIFilter.blendWithMask()
