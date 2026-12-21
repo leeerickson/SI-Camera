@@ -284,6 +284,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val need = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        if (savedInstanceState == null) askTitle()
         if (need.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) startCamera()
         else permissions.launch(need)
 
@@ -658,7 +659,7 @@ class MainActivity : AppCompatActivity() {
         recording?.let { it.stop(); return }
         val vc = videoCapture ?: return
         mic.stop()   // hand the microphone to the recorder
-        val name = "SI_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val name = ClipName.make(this)
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -1247,6 +1248,24 @@ class MainActivity : AppCompatActivity() {
             b.topPanel.setPadding(basePad[2], basePad[0] + cut.top, basePad[2], basePad[4])
             b.bottomPanel.setPadding(0, basePad[5], 0, basePad[1] + maxOf(cut.bottom, gest.bottom / 2))
         }
+    }
+
+    /** Asks once per launch what today's clips are; every file is named with it. */
+    fun askTitle(after: (() -> Unit)? = null) {
+        val field = android.widget.EditText(this).apply {
+            setText(ClipName.title(this@MainActivity)); setSelection(text.length)
+            hint = "e.g. Recital, Interview, B-roll"
+            isSingleLine = true
+            typeface = SiType.body(this@MainActivity)
+        }
+        val pad = dp(20)
+        val box = android.widget.FrameLayout(this).apply { setPadding(pad, dp(8), pad, 0); addView(field) }
+        AlertDialog.Builder(this).setTitle("Title for these clips")
+            .setMessage("Clips are named with it, then the date and time, like \"Recital 2026-12-21 14-30-05\".")
+            .setView(box)
+            .setPositiveButton("Start") { _, _ -> ClipName.setTitle(this, field.text.toString()); goImmersive(); after?.invoke() }
+            .setNegativeButton("No title") { _, _ -> ClipName.setTitle(this, ""); goImmersive(); after?.invoke() }
+            .show()
     }
 
     /** Swipe up for a clean viewfinder; swipe down brings the controls back. Recording keeps

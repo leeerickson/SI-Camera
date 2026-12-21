@@ -21,7 +21,7 @@ import java.util.Locale
  *  keyframe can't be decoded on their own. */
 object Trimmer {
     fun newVideoUri(ctx: Context, suffix: String): Uri? {
-        val name = "SI_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + "_" + suffix
+        val name = ClipName.make(ctx, suffix)
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")

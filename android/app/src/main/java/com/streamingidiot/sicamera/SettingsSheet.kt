@@ -94,6 +94,9 @@ class SettingsSheet(private val act: MainActivity) {
             act.applyChoice(c.copy(stabilization = i == 0))
         }
 
+        section("CLIPS")
+        row("Clip title", ClipName.title(act).ifEmpty { "None (SI Camera)" }) { act.askTitle { build() } }
+
         section("WHAT THIS LENS CAN DO")
         val caps = act.capabilities(cam)
         val lines = mutableListOf<String>()

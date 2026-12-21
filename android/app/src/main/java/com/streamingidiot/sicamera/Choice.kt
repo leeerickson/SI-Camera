@@ -124,3 +124,15 @@ private val FLAT_CURVE: TonemapCurve by lazy {
     }
     TonemapCurve(pts, pts.copyOf(), pts.copyOf())
 }
+
+/** Clip file names: the title asked for at launch, then the date and time, with no colons
+ *  (e.g. "Recital 2026-12-21 14-30-05"), so they sort and copy cleanly everywhere. */
+object ClipName {
+    fun title(ctx: Context): String = ctx.getSharedPreferences("controls", Context.MODE_PRIVATE).getString("title", "") ?: ""
+    fun setTitle(ctx: Context, t: String) = ctx.getSharedPreferences("controls", Context.MODE_PRIVATE).edit().putString("title", clean(t)).apply()
+    fun clean(s: String) = s.replace(Regex("[\\\\/:*?\"<>|]"), " ").replace(Regex("\\s+"), " ").trim().take(60)
+    fun make(ctx: Context, suffix: String = ""): String {
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH-mm-ss", java.util.Locale.US).format(java.util.Date())
+        return listOf(clean(title(ctx)).ifEmpty { "SI Camera" }, stamp, suffix).filter { it.isNotEmpty() }.joinToString(" ")
+    }
+}

@@ -231,7 +231,7 @@ class HiResRecorder(
         if (recording || session == null) return
         bg.post {
             try {
-                val name = "SI_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + "_8K"
+                val name = ClipName.make(ctx, "8K")
                 val values = ContentValues().apply {
                     put(MediaStore.Video.Media.DISPLAY_NAME, name)
                     put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
