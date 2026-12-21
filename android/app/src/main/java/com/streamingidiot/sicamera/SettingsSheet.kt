@@ -60,9 +60,8 @@ class SettingsSheet(private val act: MainActivity) {
 
         section("PICTURE")
         val hdrs = act.hdrOptions(cam)
-        val curHdr = a?.hdr ?: hdrs.firstOrNull() ?: HDR_MODES.last()
-        val qualities = act.qualityOptions(cam, curHdr)
-        pick("Resolution", c.quality?.let { q -> QUALITIES.firstOrNull { it.name == q }?.label } ?: "Best",
+        val qualities = (if (HiResRecorder.supports8K(act, cam.id)) listOf(Q8K) else emptyList()) + act.allQualities(cam)
+        pick("Resolution", c.quality?.let { q -> (listOf(Q8K) + QUALITIES).firstOrNull { it.name == q }?.label } ?: "Best",
             listOf("Best") + qualities.map { it.label }) { i ->
             act.applyChoice(c.copy(quality = if (i == 0) null else qualities[i - 1].name))
         }
@@ -84,11 +83,14 @@ class SettingsSheet(private val act: MainActivity) {
         val caps = act.capabilities(cam)
         val lines = mutableListOf<String>()
         val bestQ = hdrs.flatMap { act.qualityOptions(cam, it) }.minByOrNull { QUALITIES.indexOf(it) }
-        bestQ?.let { lines += "Largest recording: ${it.label}" }
+        bestQ?.let { lines += "Largest recording: ${if (HiResRecorder.supports8K(act, cam.id)) Q8K.label else it.label}" }
         lines += "Colour: " + hdrs.joinToString(", ") { it.short }
         act.fpsOptions(cam).maxOrNull()?.let { lines += "Fastest normal frame rate: $it fps" }
         Recorder.getHighSpeedVideoCapabilities(cam.info)?.let { lines += "Slow motion supported (high-speed recording)" }
         if (caps.isStabilizationSupported) lines += "Video stabilization"
+        // What the phone reports, per colour mode, to help track down a missing resolution.
+        lines += "Reported: " + hdrs.joinToString("; ") { h -> "${h.short} " + act.qualityOptions(cam, h).joinToString("/") { q -> q.name } }
+        act.bindLog.take(4).forEach { lines += "Couldn't start $it" }
         lines.forEach { l ->
             list.addView(TextView(act).apply {
                 text = l; setTextColor(act.getColor(R.color.text)); textSize = 14f

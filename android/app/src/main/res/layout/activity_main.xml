@@ -17,6 +17,17 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
+    <!-- 8K preview (Camera2 direct); CameraX's preview is used for everything else -->
+    <TextureView
+        android:id="@+id/hires"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
     <com.streamingidiot.sicamera.OverlayView
         android:id="@+id/overlay"
         android:layout_width="0dp"

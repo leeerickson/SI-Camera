@@ -87,7 +87,7 @@ data class Active(
     val width: Int, val height: Int, val bitrate: Int, val stabilized: Boolean,
 ) {
     val summary: String
-        get() = "${if (width >= 3840) "4K" else "${min(width, height)}p"} · $fps · ${hdr.short}"
+        get() = "${if (width >= 7680) "8K" else if (width >= 3840) "4K" else "${min(width, height)}p"} · $fps · ${hdr.short}"
     val megabytesPerMinute: Double get() = (bitrate + 320_000) / 8.0 * 60 / 1_000_000
 }
 
@@ -107,6 +107,8 @@ class MainActivity : AppCompatActivity() {
     // Live look on the viewfinder (and optionally baked into the recording).
     private var liveLook = Look.NATURAL
     private var sky = false
+    private var hiRes: HiResRecorder? = null
+    private var hiResTick: Runnable? = null
     /** Where "up" is for the live graduated sky filter; kept current as the phone turns. */
     private val skyFrame = SkyFrame(rawRotation = 90, turnedRotation = 0, rawLandscape = true)
     private var deviceDeg = 0
@@ -246,6 +248,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (choice.quality == Q8K.name && hiRes == null && provider != null) bindBest()
         orientation.enable()
         sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)?.let { sensors?.registerListener(gravity, it, SensorManager.SENSOR_DELAY_UI) }
     }
@@ -254,6 +257,7 @@ class MainActivity : AppCompatActivity() {
         orientation.disable()
         sensors?.unregisterListener(gravity)
         recording?.stop()
+        if (hiRes != null) { if (hiRes!!.recording) hiResStopped(); stop8K() }
     }
 
     // ---------------------------------------------------------------- Cameras
@@ -307,6 +311,15 @@ class MainActivity : AppCompatActivity() {
         return QUALITIES.filter { it.quality in qs }
     }
 
+    /** Every resolution this lens records in any colour mode, best first. */
+    fun allQualities(cam: Cam): List<QualityInfo> {
+        val got = hdrOptions(cam).flatMap { qualityOptions(cam, it) }.toSet()
+        return QUALITIES.filter { it in got }
+    }
+
+    /** What went wrong on the last bindBest, for Settings. */
+    val bindLog = mutableListOf<String>()
+
     fun fpsOptions(cam: Cam): List<Int> {
         val ranges = cam.info.supportedFrameRateRanges
         return listOf(60, 50, 48, 30, 25, 24).filter { f -> ranges.any { it.lower <= f && it.upper >= f } }
@@ -318,6 +331,11 @@ class MainActivity : AppCompatActivity() {
         val p = provider ?: return
         val cam = currentCam() ?: return
         choice.save(this)
+        if (choice.quality == Q8K.name) {
+            if (HiResRecorder.supports8K(this, cam.id)) { start8K(p, cam); return }
+            toast("This lens can't record 8K from another camera app, so it's using the best CameraX size.", long = true)
+        }
+        stop8K()
         val hdrs = hdrOptions(cam).let { all ->
             val want = all.firstOrNull { it.key == choice.hdr }
             if (want != null) listOf(want) + all.filter { it.key == "sdr" && it !== want } else all
@@ -326,31 +344,131 @@ class MainActivity : AppCompatActivity() {
             val want = choice.fps?.takeIf { it in all }
             (if (want != null) listOf(want) else all.filter { it <= 60 }.take(1)) + listOf(30).filter { it in all && it != want }
         }.distinct().ifEmpty { listOf(30) }
-        val attempts = mutableListOf<Triple<QualityInfo, HdrMode, Int>>()
-        for (q in QUALITIES.filter { choice.quality == null || it.name == choice.quality }) {
-            for (h in hdrs) {
+        // A chosen resolution comes first; to get it, any HDR mode the lens has may be used.
+        val allHdrs = (hdrs + hdrOptions(cam)).distinct()
+        val stabs = if (choice.stabilization) listOf(true, false) else listOf(false)
+        val attempts = mutableListOf<Attempt>()
+        val wanted = QUALITIES.filter { choice.quality == null || it.name == choice.quality }
+        for (q in wanted) {
+            for (st in stabs) for (h in (if (choice.quality != null) allHdrs else hdrs)) {
                 if (q !in qualityOptions(cam, h)) continue
-                for (f in fpsList) attempts += Triple(q, h, f)
+                for (f in fpsList) attempts += Attempt(q, h, f, st)
             }
         }
-        if (attempts.isEmpty()) {   // a manual resolution not offered with this HDR: fall back to anything
-            for (h in hdrs) for (q in qualityOptions(cam, h)) attempts += Triple(q, h, 30)
-        }
-        for ((q, h, f) in attempts) {
-            if (tryBind(p, cam, q, h, f)) return
+        // Anything at all, best first, so the camera always starts.
+        for (q in allQualities(cam)) for (h in allHdrs) if (q in qualityOptions(cam, h)) attempts += Attempt(q, h, 30, false)
+        bindLog.clear()
+        for (a in attempts.distinct()) {
+            if (tryBind(p, cam, a.q, a.hdr, a.fps, a.stab)) { explainTradeOffs(a); return }
         }
         toast("This camera wouldn't start with any setting.", long = true)
     }
 
+    // ---------------------------------------------------------------- 8K
+
+    private fun start8K(p: ProcessCameraProvider, cam: Cam) {
+        stop8K()
+        p.unbindAll(); camera = null; videoCapture = null
+        lookEffect?.close(); lookEffect = null
+        lookUnavailable = graded
+        b.preview.visibility = View.INVISIBLE
+        b.hires.visibility = View.VISIBLE
+        val fps = choice.fps?.takeIf { it in listOf(24, 25, 30) } ?: 30
+        val bps = targetBitrate(Q8K.w, Q8K.h, fps, false, choice.bitrate).coerceAtMost(300_000_000)
+        hiRes = HiResRecorder(this, cam.id, HiResRecorder.SIZE_8K, fps, bps, b.hires, object : HiResRecorder.Listener {
+            override fun onReady() { ui.post { applyControls() } }
+            override fun onReadout(iso: Int, shutterNs: Long) {
+                isoNow = iso; this@MainActivity.shutterNs = shutterNs
+                ui.post { refreshReadout() }
+            }
+            override fun onError(msg: String) { ui.post { hiResStopped(); toast(msg, long = true) } }
+            override fun onSaved(uri: android.net.Uri) {
+                ui.post { Clips.add(this@MainActivity, uri, active?.summary ?: "8K"); toast("Saved to Movies › SI Camera"); refreshStorage() }
+            }
+        }).also { it.start() }
+        active = Active(cam, Q8K, HDR_MODES.last(), fps, Q8K.w, Q8K.h, bps, false)
+        b.overlay.videoW = Q8K.w; b.overlay.videoH = Q8K.h; b.overlay.invalidate()
+        b.zoom.label = "1.0×"; b.zoom.value = 0f
+        refreshModeChips()
+        refreshHud()
+        val off = mutableListOf("HDR")
+        if (graded) off += "live look and sky"
+        if (choice.stabilization) off += "stabilization"
+        if ((choice.fps ?: 60) > 30) off += "60 fps"
+        toast("8K on. Turned off for it: ${off.joinToString(", ")}.", long = true)
+    }
+
+    private fun stop8K() {
+        hiRes?.close(); hiRes = null
+        hiResTick?.let { ui.removeCallbacks(it) }; hiResTick = null
+        b.hires.visibility = View.GONE
+        b.preview.visibility = View.VISIBLE
+    }
+
+    private fun clipRotation(camId: String): Int {
+        val chars = getSystemService(android.hardware.camera2.CameraManager::class.java).getCameraCharacteristics(camId)
+        val sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+        val front = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
+        return if (front) (sensor + deviceDeg) % 360 else (sensor - deviceDeg + 360) % 360
+    }
+
+    private fun hiResStarted() {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        b.record.setBackgroundResource(R.drawable.record_live)
+        b.record.contentDescription = "Stop recording"
+        b.timer.setBackgroundResource(R.drawable.rec_badge_live)
+        setControlsEnabled(false)
+        val tick = object : Runnable {
+            override fun run() {
+                val h = hiRes ?: return
+                val s = h.elapsedMs / 1000
+                b.timer.text = String.format(Locale.US, "● REC  %02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
+                b.audioMeter.progress = (h.amplitude * 100 / 32767).coerceIn(0, 100)
+                ui.postDelayed(this, 250)
+            }
+        }
+        hiResTick = tick
+        ui.post(tick)
+    }
+
+    private fun hiResStopped() {
+        hiResTick?.let { ui.removeCallbacks(it) }; hiResTick = null
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        b.record.setBackgroundResource(R.drawable.record_idle)
+        b.record.contentDescription = "Record"
+        b.timer.setBackgroundResource(R.drawable.rec_badge)
+        b.timer.text = "00:00:00"
+        b.audioMeter.progress = 0
+        setControlsEnabled(true)
+    }
+
+    private data class Attempt(val q: QualityInfo, val hdr: HdrMode, val fps: Int, val stab: Boolean)
+
+    /** Says what had to give so the chosen resolution could record. */
+    private fun explainTradeOffs(a: Attempt) {
+        val wantQ = choice.quality?.let { n -> QUALITIES.firstOrNull { it.name == n } } ?: currentCam()?.let { allQualities(it).firstOrNull() }
+        val off = mutableListOf<String>()
+        if (choice.stabilization && !a.stab) off += "stabilization"
+        choice.hdr?.let { k -> if (k != a.hdr.key) off += HDR_MODES.firstOrNull { it.key == k }?.short ?: k }
+        choice.fps?.let { f -> if (f != a.fps) off += "$f fps" }
+        if (lookUnavailable && graded) off += "live look"
+        val name = if (a.q.w >= 3840) "4K" else "${a.q.h}p"
+        when {
+            wantQ != null && QUALITIES.indexOf(a.q) > QUALITIES.indexOf(wantQ) ->
+                toast("${wantQ.label} wouldn't start on this lens, so it's recording $name. Details are in Settings.", long = true)
+            off.isNotEmpty() -> toast("$name on. Turned off for it: ${off.joinToString(", ")}.", long = true)
+        }
+    }
+
     @OptIn(ExperimentalCamera2Interop::class)
-    private fun tryBind(p: ProcessCameraProvider, cam: Cam, q: QualityInfo, hdr: HdrMode, fps: Int): Boolean {
+    private fun tryBind(p: ProcessCameraProvider, cam: Cam, q: QualityInfo, hdr: HdrMode, fps: Int, wantStab: Boolean): Boolean {
         val caps = capabilities(cam)
         val bps = targetBitrate(q.w, q.h, fps, hdr.key != "sdr", choice.bitrate)
         val recorder = Recorder.Builder()
             .setQualitySelector(QualitySelector.from(q.quality))
             .setTargetVideoEncodingBitRate(bps)
             .build()
-        val stab = choice.stabilization && caps.isStabilizationSupported
+        val stab = wantStab && caps.isStabilizationSupported
         val vc = VideoCapture.Builder(recorder)
             .setDynamicRange(hdr.range)
             .setTargetFrameRate(Range(fps, fps))
@@ -414,6 +532,7 @@ class MainActivity : AppCompatActivity() {
             refreshHud()
             true
         } catch (e: Exception) {
+            bindLog += "${q.label} · ${hdr.short} · $fps fps${if (stab) " · stabilized" else ""}: ${e.message ?: e.javaClass.simpleName}"
             false
         }
     }
@@ -427,6 +546,11 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("MissingPermission")
     private fun toggleRecording() {
+        hiRes?.let { h ->
+            if (h.recording) { h.stopRecording(); hiResStopped() }
+            else { h.startRecording(clipRotation(active?.cam?.id ?: "0")); hiResStarted() }
+            return
+        }
         recording?.let { it.stop(); return }
         val vc = videoCapture ?: return
         val name = "SI_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -580,8 +704,24 @@ class MainActivity : AppCompatActivity() {
         b.exposure.onChange = { v -> expValue = v; applyControls() }
         b.exposure.onReset = { expValue = 0.5f; b.exposure.value = 0.5f; applyControls() }
         b.zoom.vertical = false
-        b.zoom.onChange = { v -> camera?.cameraControl?.setLinearZoom(v) }
-        b.zoom.onReset = { camera?.cameraControl?.setZoomRatio(1f) }
+        b.zoom.onChange = { v ->
+            val h = hiRes
+            if (h != null) {
+                val lo = h.zoomRange.lower; val hi = h.zoomRange.upper
+                h.zoomRatio = (lo * Math.pow((hi / lo).toDouble(), v.toDouble())).toFloat()
+                b.zoom.label = String.format(Locale.US, "%.1f×", h.zoomRatio)
+                h.repeat()
+            } else camera?.cameraControl?.setLinearZoom(v)
+        }
+        b.zoom.onReset = {
+            val h = hiRes
+            if (h != null) {
+                h.zoomRatio = 1f; b.zoom.label = "1.0×"
+                val lo = h.zoomRange.lower; val hi = h.zoomRange.upper
+                b.zoom.value = if (hi > lo) (Math.log((1f / lo).toDouble()) / Math.log((hi / lo).toDouble())).toFloat() else 0f
+                h.repeat()
+            } else camera?.cameraControl?.setZoomRatio(1f)
+        }
 
         b.expMode.setOnClickListener {
             val modes = ExpMode.entries
@@ -659,6 +799,14 @@ class MainActivity : AppCompatActivity() {
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun applyControls() {
+        hiRes?.let { h ->
+            // 8K runs auto exposure with the slider as exposure compensation.
+            h.awbMode = wb.mode; h.awbLock = wb == Wb.LOCK
+            h.evIndex = Math.round(h.evRange.lower + expValue * (h.evRange.upper - h.evRange.lower))
+            h.repeat()
+            refreshModeChips(); refreshReadout()
+            return
+        }
         val cam = camera ?: return
         val fps = active?.fps ?: 30
         val o = CaptureRequestOptions.Builder()

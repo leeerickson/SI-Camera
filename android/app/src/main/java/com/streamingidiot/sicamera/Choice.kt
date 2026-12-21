@@ -57,6 +57,9 @@ val QUALITIES = listOf(
     QualityInfo(Quality.SD, "SD", "480p", 720, 480),
 )
 
+/** 8K, recorded by HiResRecorder (CameraX has no 8K quality); `quality` is unused for it. */
+val Q8K = QualityInfo(Quality.UHD, "8K", "8K (7680×4320)", 7680, 4320)
+
 /** Bits per pixel per frame asked of the encoder; phones default to roughly 0.1. */
 fun targetBitrate(w: Int, h: Int, fps: Int, hdr: Boolean, level: String): Int {
     val bpp = if (level == "max") 0.30 else 0.18
