@@ -750,7 +750,7 @@ class MainActivity : AppCompatActivity() {
         cam.cameraControl.startFocusAndMetering(action)
         focusLocked = lock
         b.focusRing.apply {
-            translationX = x - width / 2f; translationY = y - height / 2f
+            translationX = b.preview.left + x - width / 2f; translationY = b.preview.top + y - height / 2f
             background.setTint(getColor(if (lock) R.color.gold else R.color.cyan))
             visibility = View.VISIBLE
         }
