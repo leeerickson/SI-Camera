@@ -102,7 +102,9 @@ class OverlayView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
     private val lvl = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1.5f * dp; strokeCap = Paint.Cap.ROUND; style = Paint.Style.STROKE }
 
     fun videoRect(): RectF {
-        val vw = videoH.toFloat(); val vh = videoW.toFloat()   // portrait display
+        // The sensor frame is landscape: shown upright, it's tall on a portrait screen.
+        val portrait = height > width
+        val vw = (if (portrait) videoH else videoW).toFloat(); val vh = (if (portrait) videoW else videoH).toFloat()
         val s = min(width / vw, height / vh)
         val w = vw * s; val h = vh * s
         return RectF((width - w) / 2, (height - h) / 2, (width + w) / 2, (height + h) / 2)

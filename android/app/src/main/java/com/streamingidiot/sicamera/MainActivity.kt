@@ -61,6 +61,9 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.UseCaseGroup
+import androidx.constraintlayout.widget.ConstraintSet
+import android.content.res.Configuration
+import android.content.pm.ActivityInfo
 import androidx.camera.media3.effect.Media3Effect
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
@@ -193,6 +196,19 @@ class MainActivity : AppCompatActivity() {
         override fun run() { grabFrame(); ui.postDelayed(this, 160) }
     }
 
+    // Swipe-up clean view, and the two layouts (portrait as inflated, landscape built from it).
+    private var controlsHidden = false
+    private var previewUseCase: Preview? = null
+    private val portraitRoot = ConstraintSet()
+    private val portraitBottom = ConstraintSet()
+    private var basePad = IntArray(4)
+    private var lastInsets: WindowInsetsCompat? = null
+    /** How far the screen itself is turned (0, 90, 270), as Surface rotation degrees. */
+    private val dispDeg: Int
+        @Suppress("DEPRECATION") get() = windowManager.defaultDisplay.rotation * 90
+    /** The phone's turn relative to the screen: 0 when the screen has turned with it. */
+    private val relDeg get() = ((deviceDeg - dispDeg) % 360 + 360) % 360
+
     // Microphone choice (applies to the meter and 8K; CameraX follows Android's routing).
     private val audio by lazy { getSystemService(AudioManager::class.java) }
     private var micDevice: AudioDeviceInfo? = null
@@ -239,14 +255,12 @@ class MainActivity : AppCompatActivity() {
         setContentView(b.root)
         choice = Choice.load(this)
         goImmersive()
-        val topPad = b.topPanel.paddingTop
-        val botPad = b.bottomPanel.paddingBottom
+        basePad = intArrayOf(b.topPanel.paddingTop, b.bottomPanel.paddingBottom, b.topPanel.paddingStart, b.bottomPanel.paddingEnd)
+        portraitRoot.clone(b.root)
+        portraitBottom.clone(b.bottomPanel)
         ViewCompat.setOnApplyWindowInsetsListener(b.root) { _, insets ->
-            // Bars are hidden, so only the camera cutout (and gesture area) needs room.
-            val cut = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
-            val gest = insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures())
-            b.topPanel.updatePadding(top = topPad + cut.top, left = b.topPanel.paddingLeft, right = b.topPanel.paddingRight)
-            b.bottomPanel.updatePadding(bottom = botPad + maxOf(cut.bottom, gest.bottom / 2))
+            lastInsets = insets
+            padForInsets()
             insets
         }
         b.timer.text = "00:00:00"
@@ -257,6 +271,10 @@ class MainActivity : AppCompatActivity() {
         setupFocusGestures()
         watchThermal()
         setupControls()
+        if (isLandscape) applyOrientationLayout()
+        b.hires.addOnLayoutChangeListener { _, l, t, r, bt, ol, ot, or, ob ->
+            if (r - l != or - ol || bt - t != ob - ot) hiRes?.fitPreview()
+        }
 
         val need = arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
         if (need.all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }) startCamera()
@@ -481,6 +499,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hiResStarted() {
+        lockRotation(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         b.record.setBackgroundResource(R.drawable.record_live)
         b.record.contentDescription = "Stop recording"
@@ -501,6 +520,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun hiResStopped() {
         hiResTick?.let { ui.removeCallbacks(it) }; hiResTick = null
+        lockRotation(false)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         b.record.setBackgroundResource(R.drawable.record_idle)
         b.record.contentDescription = "Record"
@@ -553,7 +573,11 @@ class MainActivity : AppCompatActivity() {
                 if (now - lastReadout > 250) { lastReadout = now; ui.post { refreshReadout() } }
             }
         })
-        val preview = previewBuilder.build().also { it.surfaceProvider = b.preview.surfaceProvider }
+        val preview = previewBuilder.build().also {
+            it.surfaceProvider = b.preview.surfaceProvider
+            @Suppress("DEPRECATION") it.targetRotation = windowManager.defaultDisplay.rotation
+        }
+        previewUseCase = preview
         fun bindWith(effect: Media3Effect?) {
             val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(vc)
             effect?.let { group.addEffect(it) }
@@ -643,6 +667,7 @@ class MainActivity : AppCompatActivity() {
     private fun onRecordEvent(ev: VideoRecordEvent) {
         when (ev) {
             is VideoRecordEvent.Start -> {
+                lockRotation(true)
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 b.record.setBackgroundResource(R.drawable.record_live)
                 b.record.contentDescription = "Stop recording"
@@ -657,6 +682,7 @@ class MainActivity : AppCompatActivity() {
             }
             is VideoRecordEvent.Finalize -> {
                 recording = null
+                lockRotation(false)
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 b.record.setBackgroundResource(R.drawable.record_idle)
                 b.record.contentDescription = "Record"
@@ -700,6 +726,12 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
             override fun onLongPress(e: MotionEvent) { if (focusMode != FocusMode.MANUAL) focus(e.x, e.y, lock = true) }
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                // The screen turns with the phone, so "up" is the screen's up.
+                if (abs(vy) < abs(vx) * 1.5f || abs(vy) < 900) return false
+                setControlsHidden(vy < 0)
+                return true
+            }
         })
         b.preview.setOnTouchListener { _, e -> detector.onTouchEvent(e) }
     }
@@ -783,7 +815,8 @@ class MainActivity : AppCompatActivity() {
                     setPadding(px, px * 2 / 3, px, px * 2 / 3)
                     setOnClickListener { if (recording == null) applyChoice(choice.copy(cameraId = c.id, quality = null, fps = null)) }
                 }
-                val lp = android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginEnd = (8 * resources.displayMetrics.density).toInt() }
+                val gap = (8 * resources.displayMetrics.density).toInt()
+                val lp = android.widget.LinearLayout.LayoutParams(-2, -2).apply { if (isLandscape) bottomMargin = gap else marginEnd = gap }
                 b.lenses.addView(tv, lp)
             }
         }
@@ -1061,7 +1094,7 @@ class MainActivity : AppCompatActivity() {
         val sensor = info.sensorRotationDegrees
         val front = info.lensFacing == CameraSelector.LENS_FACING_FRONT
         skyFrame.rawRotation = if (front) (sensor + deviceDeg) % 360 else (sensor - deviceDeg + 360) % 360
-        skyFrame.turnedRotation = (360 - deviceDeg) % 360
+        skyFrame.turnedRotation = (360 - relDeg) % 360
     }
 
     private fun makeLookEffect(): Media3Effect? {
@@ -1097,6 +1130,152 @@ class MainActivity : AppCompatActivity() {
                 d.dismiss()
                 if (i < looks.size) setLook(looks[i], bakeLook) else setLook(liveLook, !bakeLook)
             }.show()
+    }
+
+    // ---------------------------------------------------------------- Orientation
+
+    private val isLandscape get() = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        @Suppress("DEPRECATION") previewUseCase?.targetRotation = windowManager.defaultDisplay.rotation
+        applyOrientationLayout()
+        updateSkyFrame()
+        if (assists.desqueeze > 1f) applyDesqueeze()
+        b.assist.show(null)
+    }
+
+    /** The screen follows the phone between takes; during a take it stays put. */
+    private fun lockRotation(lock: Boolean) {
+        requestedOrientation = if (lock) ActivityInfo.SCREEN_ORIENTATION_LOCKED else ActivityInfo.SCREEN_ORIENTATION_SENSOR
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private val cellWeights by lazy { (0 until b.quick.childCount).map { (b.quick.getChildAt(it).layoutParams as android.widget.LinearLayout.LayoutParams).weight } }
+
+    /**
+     * Portrait keeps the inflated layout: info across the top, transport across the bottom.
+     * Landscape moves the info and buttons into a column on the left and the record controls
+     * into a column on the right, so the frame stays clear in the middle.
+     */
+    private fun applyOrientationLayout() {
+        val land = isLandscape
+        cellWeights   // remember portrait weights before anything changes
+        val vis = (0 until b.root.childCount).map { b.root.getChildAt(it) }.associateWith { it.visibility }
+        val bvis = (0 until b.bottomPanel.childCount).map { b.bottomPanel.getChildAt(it) }.associateWith { it.visibility }
+        if (!land) {
+            portraitRoot.applyTo(b.root)
+            portraitBottom.applyTo(b.bottomPanel)
+        } else {
+            val P = ConstraintSet.PARENT_ID
+            val cs = ConstraintSet().apply { clone(portraitRoot) }
+            fun column(id: Int, w: Int, start: Boolean) {
+                cs.clear(id)
+                cs.constrainWidth(id, w); cs.constrainHeight(id, ConstraintSet.MATCH_CONSTRAINT)
+                cs.connect(id, ConstraintSet.TOP, P, ConstraintSet.TOP); cs.connect(id, ConstraintSet.BOTTOM, P, ConstraintSet.BOTTOM)
+                if (start) cs.connect(id, ConstraintSet.START, P, ConstraintSet.START) else cs.connect(id, ConstraintSet.END, P, ConstraintSet.END)
+            }
+            column(R.id.topPanel, dp(138), true)
+            column(R.id.bottomPanel, dp(196), false)
+            cs.clear(R.id.exposure)
+            cs.constrainWidth(R.id.exposure, dp(44)); cs.constrainHeight(R.id.exposure, dp(240))
+            cs.connect(R.id.exposure, ConstraintSet.END, R.id.bottomPanel, ConstraintSet.START, dp(2))
+            cs.centerVertically(R.id.exposure, P)
+            cs.clear(R.id.focus)
+            cs.constrainWidth(R.id.focus, dp(44)); cs.constrainHeight(R.id.focus, dp(240))
+            cs.connect(R.id.focus, ConstraintSet.START, R.id.topPanel, ConstraintSet.END, dp(2))
+            cs.centerVertically(R.id.focus, P)
+            cs.clear(R.id.scope)
+            cs.constrainWidth(R.id.scope, dp(124)); cs.constrainHeight(R.id.scope, dp(68))
+            cs.connect(R.id.scope, ConstraintSet.START, R.id.topPanel, ConstraintSet.END, dp(52))
+            cs.connect(R.id.scope, ConstraintSet.BOTTOM, P, ConstraintSet.BOTTOM, dp(10))
+            cs.clear(R.id.toast)
+            cs.constrainWidth(R.id.toast, ConstraintSet.WRAP_CONTENT); cs.constrainHeight(R.id.toast, ConstraintSet.WRAP_CONTENT)
+            cs.connect(R.id.toast, ConstraintSet.START, R.id.topPanel, ConstraintSet.END, dp(50))
+            cs.connect(R.id.toast, ConstraintSet.END, R.id.bottomPanel, ConstraintSet.START, dp(50))
+            cs.connect(R.id.toast, ConstraintSet.BOTTOM, P, ConstraintSet.BOTTOM, dp(14))
+            cs.applyTo(b.root)
+
+            val bs = ConstraintSet().apply { clone(portraitBottom) }
+            for (id in listOf(R.id.record, R.id.clips, R.id.settings, R.id.lenses, R.id.zoom)) bs.clear(id)
+            bs.constrainWidth(R.id.record, dp(78)); bs.constrainHeight(R.id.record, dp(78))
+            bs.connect(R.id.record, ConstraintSet.END, P, ConstraintSet.END, dp(14))
+            bs.centerVertically(R.id.record, P)
+            for ((id, above) in listOf(R.id.clips to true, R.id.settings to false)) {
+                bs.constrainWidth(id, dp(52)); bs.constrainHeight(id, dp(52))
+                bs.connect(id, ConstraintSet.START, R.id.record, ConstraintSet.START)
+                bs.connect(id, ConstraintSet.END, R.id.record, ConstraintSet.END)
+                if (above) bs.connect(id, ConstraintSet.BOTTOM, R.id.record, ConstraintSet.TOP, dp(26))
+                else bs.connect(id, ConstraintSet.TOP, R.id.record, ConstraintSet.BOTTOM, dp(26))
+            }
+            bs.constrainWidth(R.id.lenses, ConstraintSet.WRAP_CONTENT); bs.constrainHeight(R.id.lenses, ConstraintSet.WRAP_CONTENT)
+            bs.connect(R.id.lenses, ConstraintSet.END, R.id.record, ConstraintSet.START, dp(12))
+            bs.centerVertically(R.id.lenses, P)
+            bs.constrainWidth(R.id.zoom, dp(44)); bs.constrainHeight(R.id.zoom, dp(220))
+            bs.connect(R.id.zoom, ConstraintSet.END, R.id.lenses, ConstraintSet.START, dp(4))
+            bs.centerVertically(R.id.zoom, P)
+            bs.applyTo(b.bottomPanel)
+        }
+        vis.forEach { (v, s) -> v.visibility = s }
+        bvis.forEach { (v, s) -> v.visibility = s }
+
+        // Inside the panels.
+        b.infoRow.orientation = if (land) android.widget.LinearLayout.VERTICAL else android.widget.LinearLayout.HORIZONTAL
+        for (v in listOf(b.summary, b.minutes)) {
+            v.layoutParams = (v.layoutParams as android.widget.LinearLayout.LayoutParams).apply {
+                width = if (land) -1 else 0; weight = if (land) 0f else 1f
+                topMargin = if (land) dp(6) else 0
+            }
+            v.gravity = if (land) android.view.Gravity.CENTER else if (v === b.minutes) android.view.Gravity.END else android.view.Gravity.START
+        }
+        b.timer.layoutParams = (b.timer.layoutParams as android.widget.LinearLayout.LayoutParams).apply { topMargin = if (land) dp(6) else 0 }
+        b.quick.orientation = if (land) android.widget.LinearLayout.VERTICAL else android.widget.LinearLayout.HORIZONTAL
+        b.quick.layoutParams = (b.quick.layoutParams as android.widget.LinearLayout.LayoutParams).apply {
+            height = if (land) 0 else -2; weight = if (land) 1f else 0f
+        }
+        for (i in 0 until b.quick.childCount) {
+            val c = b.quick.getChildAt(i)
+            c.layoutParams = (c.layoutParams as android.widget.LinearLayout.LayoutParams).apply {
+                if (land) { width = -1; height = 0; weight = 1f; topMargin = dp(2); bottomMargin = dp(2) }
+                else { width = 0; height = dp(46); weight = cellWeights[i]; topMargin = 0; bottomMargin = 0 }
+            }
+        }
+        b.lenses.orientation = if (land) android.widget.LinearLayout.VERTICAL else android.widget.LinearLayout.HORIZONTAL
+        b.zoom.vertical = land
+        b.topPanel.setBackgroundResource(if (land) R.drawable.scrim_side else R.drawable.scrim_top)
+        b.bottomPanel.setBackgroundResource(if (land) R.drawable.scrim_side else R.drawable.scrim_bottom)
+        padForInsets()
+        refreshHud()
+    }
+
+    /** Room for the camera cutout and the gesture edge, wherever they are now. */
+    private fun padForInsets() {
+        val ins = lastInsets
+        val cut = ins?.getInsets(WindowInsetsCompat.Type.displayCutout()) ?: androidx.core.graphics.Insets.NONE
+        val gest = ins?.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()) ?: androidx.core.graphics.Insets.NONE
+        if (isLandscape) {
+            b.topPanel.updatePadding(left = basePad[2] + cut.left, top = basePad[0] + cut.top)
+            b.bottomPanel.updatePadding(right = basePad[3] + maxOf(cut.right, gest.right / 2), bottom = basePad[1])
+        } else {
+            b.topPanel.updatePadding(left = basePad[2], top = basePad[0] + cut.top)
+            b.bottomPanel.updatePadding(right = basePad[3], bottom = basePad[1] + maxOf(cut.bottom, gest.bottom / 2))
+        }
+    }
+
+    /** Swipe up for a clean viewfinder; swipe down brings the controls back. Recording keeps
+     *  working from the volume keys while they're hidden. */
+    private fun setControlsHidden(hide: Boolean) {
+        if (hide == controlsHidden) return
+        controlsHidden = hide
+        val views = listOf(b.topPanel, b.bottomPanel, b.exposure, b.focus, b.scope)
+        for (v in views) {
+            if (hide) v.animate().alpha(0f).setDuration(180).withEndAction { v.visibility = View.INVISIBLE }.start()
+            else if (v !== b.focus || focusMode == FocusMode.MANUAL) if (v !== b.scope || assists.scope > 0) {
+                v.visibility = View.VISIBLE; v.alpha = 0f; v.animate().alpha(1f).setDuration(180).start()
+            }
+        }
+        if (hide) toast("Swipe down to bring the controls back. The volume keys still record.")
     }
 
     // ---------------------------------------------------------------- Assists
@@ -1168,7 +1347,7 @@ class MainActivity : AppCompatActivity() {
      *  whole frame still fits. The video's width runs along the screen's long side. */
     private fun applyDesqueeze() {
         val f = assists.desqueeze.coerceAtLeast(1f)
-        val landscape = deviceDeg == 90 || deviceDeg == 270
+        val landscape = relDeg == 90 || relDeg == 270
         for (v in listOf(b.preview, b.hires, b.assist, b.overlay)) {
             v.scaleX = if (landscape) 1f / f else 1f
             v.scaleY = if (landscape) 1f else 1f / f
@@ -1186,7 +1365,10 @@ class MainActivity : AppCompatActivity() {
         if (hi != null) {
             if (!b.hires.isAvailable) return
             // The texture's picture, upright, squeezed into the bitmap: all of it is video.
-            src = b.hires.getBitmap(270, 480) ?: return
+            val raw = b.hires.getBitmap(270, 480) ?: return
+            // The texture is upright for the phone held upright; turn it the way the screen is.
+            src = if (dispDeg == 0) raw else Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height,
+                android.graphics.Matrix().apply { postRotate(-dispDeg.toFloat()) }, false).also { if (it !== raw) raw.recycle() }
             video = Rect(0, 0, src.width, src.height)
             dest = b.overlay.videoRect()
         } else {
@@ -1202,7 +1384,7 @@ class MainActivity : AppCompatActivity() {
         analysing = true
         val a = assists
         val phase = zebraPhase++
-        val orient = deviceDeg
+        val orient = relDeg
         assistExec.execute {
             val f = runCatching { AssistMath.analyse(src, a, video, phase, orient) }.getOrNull()
             src.recycle()

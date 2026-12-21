@@ -98,13 +98,26 @@ class HiResRecorder(
         }
     }
 
-    /** Shows the 16:9 preview whole and upright in the portrait screen. */
-    private fun fitPreview() {
+    /** Shows the 16:9 preview whole and upright, with the screen in portrait or landscape. */
+    fun fitPreview() {
         val w = view.width.toFloat(); val h = view.height.toFloat()
         if (w <= 0 || h <= 0) return
-        val aspect = 9f / 16f   // portrait view of a landscape frame
+        @Suppress("DEPRECATION")
+        val rot = view.display?.rotation ?: Surface.ROTATION_0
         val m = Matrix()
-        if (w / h > aspect) m.setScale(h * aspect / w, 1f, w / 2, h / 2) else m.setScale(1f, w / aspect / h, w / 2, h / 2)
+        if (rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270) {
+            // The texture is laid out for the upright phone (a tall 9:16 picture stretched to
+            // the view). Turn it to the screen, then fit a 16:9 frame inside the view.
+            m.postScale(h / w, w / h, w / 2, h / 2)
+            m.postRotate(if (rot == Surface.ROTATION_90) -90f else 90f, w / 2, h / 2)
+            val aspect = 16f / 9f
+            val fw: Float; val fh: Float
+            if (w / h > aspect) { fh = h; fw = h * aspect } else { fw = w; fh = w / aspect }
+            m.postScale(fw / w, fh / h, w / 2, h / 2)
+        } else {
+            val aspect = 9f / 16f   // portrait view of a landscape frame
+            if (w / h > aspect) m.setScale(h * aspect / w, 1f, w / 2, h / 2) else m.setScale(1f, w / aspect / h, w / 2, h / 2)
+        }
         view.setTransform(m)
     }
 
