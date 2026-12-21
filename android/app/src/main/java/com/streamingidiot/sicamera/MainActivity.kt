@@ -162,8 +162,8 @@ class MainActivity : AppCompatActivity() {
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res[Manifest.permission.CAMERA] == true) startCamera()
-        startMic()
         else toast("SI Camera needs the camera. Allow it in Settings › Apps › SI Camera.", long = true)
+        startMic()
     }
 
     private val orientation by lazy {
