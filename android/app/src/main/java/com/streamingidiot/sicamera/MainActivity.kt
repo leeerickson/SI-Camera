@@ -1104,7 +1104,9 @@ class MainActivity : AppCompatActivity() {
         val sensor = info.sensorRotationDegrees
         val front = info.lensFacing == CameraSelector.LENS_FACING_FRONT
         skyFrame.rawRotation = if (front) (sensor + deviceDeg) % 360 else (sensor - deviceDeg + 360) % 360
-        skyFrame.turnedRotation = (360 - relDeg) % 360
+        // Turned frames come upright for the phone held upright (the camera's rotation, not the
+        // screen's), so the turn that matters is the phone's own, whichever way the screen faces.
+        skyFrame.turnedRotation = (360 - deviceDeg) % 360
     }
 
     private fun makeLookEffect(): Media3Effect? {

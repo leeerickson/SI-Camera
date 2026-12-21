@@ -184,7 +184,7 @@ vec3 grade(vec3 x) {
   vec3 g = applyLook(x);
   if (uSky == 1) {
     float t = dot(vTexSamplingCoord - 0.5, uUp) + 0.5;   // 0 at the bottom, 1 at the top
-    float amt = smoothstep(0.40, 0.75, t);
+    float amt = smoothstep(0.48, 0.80, t);
     if (amt > 0.001) g = mix(g, applyLook(skyFilter(x)), amt);
   }
   return g;
