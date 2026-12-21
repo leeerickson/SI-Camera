@@ -37,15 +37,25 @@ class SettingsSheet(private val act: MainActivity) {
         val a = act.active
         val c = act.choice
 
+        // House header: wordmark, then BY STREAMING IDIOT, then the section.
+        list.addView(TextView(act).apply {
+            text = SiType.wordmark(act)
+            setTextColor(act.getColor(R.color.label)); textSize = 24f; typeface = SiType.title(act)
+        })
+        list.addView(TextView(act).apply {
+            text = "BY STREAMING IDIOT"
+            setTextColor(act.getColor(R.color.value)); textSize = 10f; typeface = SiType.title(act); letterSpacing = 0.18f
+        })
         list.addView(TextView(act).apply {
             text = "QUALITY"
-            setTextColor(act.getColor(R.color.label)); textSize = 18f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(act.getColor(R.color.label)); textSize = 15f; typeface = SiType.title(act)
             letterSpacing = 0.1f
+            setPadding(0, px(14), 0, 0)
         })
         list.addView(TextView(act).apply {
             text = "BEST THIS PHONE CAN DO"
             gravity = Gravity.CENTER
-            setTextColor(act.getColor(R.color.navy_text)); textSize = 15f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(act.getColor(R.color.navy_text)); textSize = 15f; typeface = SiType.semi(act)
             setBackgroundResource(R.drawable.pill_on)
             setPadding(0, px(12), 0, px(12))
             setOnClickListener { act.applyChoice(Choice(cameraId = c.cameraId)); build() }
@@ -112,7 +122,7 @@ class SettingsSheet(private val act: MainActivity) {
     private fun section(title: String) {
         list.addView(TextView(act).apply {
             text = title
-            setTextColor(act.getColor(R.color.cyan)); textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(act.getColor(R.color.cyan)); textSize = 12f; typeface = SiType.title(act)
             letterSpacing = 0.12f
             setPadding(0, px(18), 0, px(6))
         })
@@ -124,11 +134,11 @@ class SettingsSheet(private val act: MainActivity) {
             setPadding(0, px(10), 0, px(10))
             onClick?.let { f -> setOnClickListener { f() } }
         }
-        r.addView(TextView(act).apply { text = label; setTextColor(act.getColor(R.color.label)); textSize = 15f },
+        r.addView(TextView(act).apply { text = label; setTextColor(act.getColor(R.color.label)); textSize = 15f; typeface = SiType.body(act) },
             LinearLayout.LayoutParams(0, -2, 1f))
         r.addView(TextView(act).apply {
             text = value + if (onClick != null) "  ›" else ""
-            setTextColor(act.getColor(R.color.value)); textSize = 15f; gravity = Gravity.END
+            setTextColor(act.getColor(R.color.value)); textSize = 15f; gravity = Gravity.END; typeface = SiType.body(act)
         }, LinearLayout.LayoutParams(0, -2, 1.4f))
         list.addView(r)
         return r

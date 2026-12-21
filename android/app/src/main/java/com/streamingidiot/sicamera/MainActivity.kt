@@ -324,7 +324,9 @@ class MainActivity : AppCompatActivity() {
         t.setSpan(RelativeSizeSpan(0.72f), 0, caption.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         t.setSpan(ForegroundColorSpan(getColor(R.color.value)), 0, caption.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         t.setSpan(ForegroundColorSpan(getColor(valueColor)), caption.length + 1, t.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        t.setSpan(StyleSpan(android.graphics.Typeface.BOLD), caption.length + 1, t.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        // Caps caption in Bai Jamjuree, value in Inter SemiBold (the house type).
+        t.setSpan(android.text.style.TypefaceSpan(SiType.title(this)), 0, caption.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        t.setSpan(android.text.style.TypefaceSpan(SiType.semi(this)), caption.length + 1, t.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         return t
     }
 
@@ -815,7 +817,7 @@ class MainActivity : AppCompatActivity() {
                 val tv = TextView(this).apply {
                     text = c.badge
                     textSize = 13f
-                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    typeface = SiType.semi(this@MainActivity)
                     setTextColor(getColor(if (on) R.color.navy_text else R.color.label))
                     setBackgroundResource(if (on) R.drawable.pill_on else R.drawable.pill_off)
                     val px = (12 * resources.displayMetrics.density).toInt()

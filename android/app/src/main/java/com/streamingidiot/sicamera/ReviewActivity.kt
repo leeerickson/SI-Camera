@@ -5,6 +5,7 @@ package com.streamingidiot.sicamera
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.text.SpannableStringBuilder
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -76,7 +77,7 @@ class ReviewActivity : AppCompatActivity() {
             setPadding(px(16), px(16), px(16), px(20))
         }
         root.addView(TextView(this).apply {
-            text = "REVIEW"; textSize = 16f; typeface = Typeface.DEFAULT_BOLD; letterSpacing = 0.1f
+            text = SpannableStringBuilder(SiType.wordmark(this@ReviewActivity)).append("   REVIEW"); textSize = 18f; typeface = SiType.title(this@ReviewActivity)
             setTextColor(getColor(R.color.label))
         })
         val pv = PlayerView(this).apply { this.player = this@ReviewActivity.player; setBackgroundColor(0xFF000000.toInt()) }
@@ -97,7 +98,7 @@ class ReviewActivity : AppCompatActivity() {
         root.addView(status)
 
         root.addView(TextView(this).apply {
-            text = "LOOK"; setTextColor(getColor(R.color.cyan)); textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            text = "LOOK"; setTextColor(getColor(R.color.cyan)); textSize = 12f; typeface = SiType.title(this@ReviewActivity)
             letterSpacing = 0.12f; setPadding(0, px(12), 0, px(6))
         })
         lookRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -168,7 +169,7 @@ class ReviewActivity : AppCompatActivity() {
     private fun fmt(ms: Long) = String.format(Locale.US, "%d:%02d.%d", ms / 60000, (ms / 1000) % 60, (ms / 100) % 10)
 
     private fun button(label: String, primary: Boolean, onClick: () -> Unit) = TextView(this).apply {
-        text = label; gravity = Gravity.CENTER; textSize = 15f; typeface = Typeface.DEFAULT_BOLD
+        text = label; gravity = Gravity.CENTER; textSize = 15f; typeface = SiType.semi(this@ReviewActivity)
         setTextColor(getColor(if (primary) R.color.navy_text else R.color.label))
         setBackgroundResource(if (primary) R.drawable.pill_on else R.drawable.pill_off)
         setPadding(0, px(13), 0, px(13))
@@ -186,7 +187,7 @@ class ReviewActivity : AppCompatActivity() {
                 setOnClickListener { look = l; applyPreviewLook(); drawLooks() }
             }
             card.addView(TextView(this).apply {
-                text = l.label; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
+                text = l.label; textSize = 14f; typeface = SiType.semi(this@ReviewActivity)
                 setTextColor(getColor(if (on) R.color.navy_text else R.color.label))
             })
             card.addView(TextView(this).apply {
@@ -203,7 +204,7 @@ class ReviewActivity : AppCompatActivity() {
             setOnClickListener { sky = !sky; applyPreviewLook(); drawLooks() }
         }
         card.addView(TextView(this).apply {
-            text = if (sky) "Sky ✓" else "Sky"; textSize = 14f; typeface = Typeface.DEFAULT_BOLD
+            text = if (sky) "Sky ✓" else "Sky"; textSize = 14f; typeface = SiType.semi(this@ReviewActivity)
             setTextColor(getColor(if (sky) R.color.navy_text else R.color.label))
         })
         card.addView(TextView(this).apply {

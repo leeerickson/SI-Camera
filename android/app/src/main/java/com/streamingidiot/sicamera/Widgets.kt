@@ -30,7 +30,7 @@ class SISlider @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
     private val trackStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xB34A4672.toInt(); style = Paint.Style.STROKE; strokeWidth = dp }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); setShadowLayer(3 * dp, 0f, dp, 0x66000000) }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); textSize = 11 * dp; typeface = android.graphics.Typeface.MONOSPACE; textAlign = Paint.Align.CENTER }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); textSize = 11 * dp; typeface = SiType.semi(ctx); textAlign = Paint.Align.CENTER }
     private val pill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xC016152A.toInt() }
     private val taps = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDoubleTap(e: MotionEvent): Boolean { onReset?.invoke(); return true }
@@ -155,7 +155,7 @@ class VuMeter @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nul
     private var target = -100f
     private val seg = Paint(Paint.ANTI_ALIAS_FLAG)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 9.5f * dp; typeface = android.graphics.Typeface.create(android.graphics.Typeface.MONOSPACE, android.graphics.Typeface.BOLD)
+        textSize = 9.5f * dp; typeface = SiType.title(context)
         textAlign = Paint.Align.RIGHT
     }
     private val cap = Paint(text).apply { textAlign = Paint.Align.LEFT; color = 0xFFA9A5C4.toInt() }
