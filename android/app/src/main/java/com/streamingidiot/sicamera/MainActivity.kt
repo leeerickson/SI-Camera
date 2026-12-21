@@ -262,7 +262,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(b.root)
         choice = Choice.load(this)
         goImmersive()
-        basePad = intArrayOf(b.topPanel.paddingTop, b.bottomPanel.paddingBottom, b.topPanel.paddingStart, b.bottomPanel.paddingEnd)
+        basePad = intArrayOf(b.topPanel.paddingTop, b.bottomPanel.paddingBottom, b.topPanel.paddingStart, b.bottomPanel.paddingEnd, b.topPanel.paddingBottom, b.bottomPanel.paddingTop)
         portraitRoot.clone(b.root)
         portraitBottom.clone(b.bottomPanel)
         ViewCompat.setOnApplyWindowInsetsListener(b.root) { _, insets ->
@@ -823,7 +823,7 @@ class MainActivity : AppCompatActivity() {
                     setOnClickListener { if (recording == null) applyChoice(choice.copy(cameraId = c.id, quality = null, fps = null)) }
                 }
                 val gap = (8 * resources.displayMetrics.density).toInt()
-                val lp = android.widget.LinearLayout.LayoutParams(-2, -2).apply { if (isLandscape) bottomMargin = gap else marginEnd = gap }
+                val lp = android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginEnd = gap }
                 b.lenses.addView(tv, lp)
             }
         }
@@ -1178,13 +1178,13 @@ class MainActivity : AppCompatActivity() {
     private val cellWeights by lazy { (0 until b.quick.childCount).map { (b.quick.getChildAt(it).layoutParams as android.widget.LinearLayout.LayoutParams).weight } }
 
     /**
-     * Portrait keeps the inflated layout: info across the top, transport across the bottom.
-     * Landscape moves the info and buttons into a column on the left and the record controls
-     * into a column on the right, so the frame stays clear in the middle.
+     * The menus stay along the top and bottom of the screen the way it's being held. Landscape
+     * uses slimmer bars: the info strip gets thinner and the record controls go into one row
+     * (clips, lenses, record, zoom, settings), so the middle of the frame stays clear.
      */
     private fun applyOrientationLayout() {
         val land = isLandscape
-        cellWeights   // remember portrait weights before anything changes
+        cellWeights
         val vis = (0 until b.root.childCount).map { b.root.getChildAt(it) }.associateWith { it.visibility }
         val bvis = (0 until b.bottomPanel.childCount).map { b.bottomPanel.getChildAt(it) }.associateWith { it.visibility }
         if (!land) {
@@ -1193,81 +1193,41 @@ class MainActivity : AppCompatActivity() {
         } else {
             val P = ConstraintSet.PARENT_ID
             val cs = ConstraintSet().apply { clone(portraitRoot) }
-            fun column(id: Int, w: Int, start: Boolean) {
-                cs.clear(id)
-                cs.constrainWidth(id, w); cs.constrainHeight(id, ConstraintSet.MATCH_CONSTRAINT)
-                cs.connect(id, ConstraintSet.TOP, P, ConstraintSet.TOP); cs.connect(id, ConstraintSet.BOTTOM, P, ConstraintSet.BOTTOM)
-                if (start) cs.connect(id, ConstraintSet.START, P, ConstraintSet.START) else cs.connect(id, ConstraintSet.END, P, ConstraintSet.END)
-            }
-            column(R.id.topPanel, dp(138), true)
-            column(R.id.bottomPanel, dp(196), false)
-            cs.clear(R.id.exposure)
-            cs.constrainWidth(R.id.exposure, dp(44)); cs.constrainHeight(R.id.exposure, dp(240))
-            cs.connect(R.id.exposure, ConstraintSet.END, R.id.bottomPanel, ConstraintSet.START, dp(2))
-            cs.centerVertically(R.id.exposure, P)
-            cs.clear(R.id.focus)
-            cs.constrainWidth(R.id.focus, dp(44)); cs.constrainHeight(R.id.focus, dp(240))
-            cs.connect(R.id.focus, ConstraintSet.START, R.id.topPanel, ConstraintSet.END, dp(2))
-            cs.centerVertically(R.id.focus, P)
-            cs.clear(R.id.scope)
-            cs.constrainWidth(R.id.scope, dp(124)); cs.constrainHeight(R.id.scope, dp(68))
-            cs.connect(R.id.scope, ConstraintSet.START, R.id.topPanel, ConstraintSet.END, dp(52))
-            cs.connect(R.id.scope, ConstraintSet.BOTTOM, P, ConstraintSet.BOTTOM, dp(10))
-            cs.clear(R.id.toast)
-            cs.constrainWidth(R.id.toast, ConstraintSet.WRAP_CONTENT); cs.constrainHeight(R.id.toast, ConstraintSet.WRAP_CONTENT)
-            cs.connect(R.id.toast, ConstraintSet.START, R.id.topPanel, ConstraintSet.END, dp(50))
-            cs.connect(R.id.toast, ConstraintSet.END, R.id.bottomPanel, ConstraintSet.START, dp(50))
-            cs.connect(R.id.toast, ConstraintSet.BOTTOM, P, ConstraintSet.BOTTOM, dp(14))
+            cs.constrainHeight(R.id.exposure, dp(180))
+            cs.constrainHeight(R.id.focus, dp(180))
             cs.applyTo(b.root)
 
             val bs = ConstraintSet().apply { clone(portraitBottom) }
             for (id in listOf(R.id.record, R.id.clips, R.id.settings, R.id.lenses, R.id.zoom)) bs.clear(id)
-            bs.constrainWidth(R.id.record, dp(78)); bs.constrainHeight(R.id.record, dp(78))
-            bs.connect(R.id.record, ConstraintSet.END, P, ConstraintSet.END, dp(14))
-            bs.centerVertically(R.id.record, P)
-            for ((id, above) in listOf(R.id.clips to true, R.id.settings to false)) {
-                bs.constrainWidth(id, dp(52)); bs.constrainHeight(id, dp(52))
-                bs.connect(id, ConstraintSet.START, R.id.record, ConstraintSet.START)
-                bs.connect(id, ConstraintSet.END, R.id.record, ConstraintSet.END)
-                if (above) bs.connect(id, ConstraintSet.BOTTOM, R.id.record, ConstraintSet.TOP, dp(26))
-                else bs.connect(id, ConstraintSet.TOP, R.id.record, ConstraintSet.BOTTOM, dp(26))
+            bs.constrainWidth(R.id.record, dp(58)); bs.constrainHeight(R.id.record, dp(58))
+            bs.centerHorizontally(R.id.record, P)
+            bs.connect(R.id.record, ConstraintSet.TOP, P, ConstraintSet.TOP)
+            bs.connect(R.id.record, ConstraintSet.BOTTOM, P, ConstraintSet.BOTTOM)
+            fun beside(id: Int, w: Int, h: Int, anchor: Int, leftOf: Boolean) {
+                bs.constrainWidth(id, w); bs.constrainHeight(id, h)
+                if (leftOf) bs.connect(id, ConstraintSet.END, anchor, ConstraintSet.START, dp(22))
+                else bs.connect(id, ConstraintSet.START, anchor, ConstraintSet.END, dp(22))
+                bs.connect(id, ConstraintSet.TOP, R.id.record, ConstraintSet.TOP)
+                bs.connect(id, ConstraintSet.BOTTOM, R.id.record, ConstraintSet.BOTTOM)
             }
-            bs.constrainWidth(R.id.lenses, ConstraintSet.WRAP_CONTENT); bs.constrainHeight(R.id.lenses, ConstraintSet.WRAP_CONTENT)
-            bs.connect(R.id.lenses, ConstraintSet.END, R.id.record, ConstraintSet.START, dp(12))
-            bs.centerVertically(R.id.lenses, P)
-            bs.constrainWidth(R.id.zoom, dp(44)); bs.constrainHeight(R.id.zoom, dp(220))
-            bs.connect(R.id.zoom, ConstraintSet.END, R.id.lenses, ConstraintSet.START, dp(4))
-            bs.centerVertically(R.id.zoom, P)
+            beside(R.id.lenses, ConstraintSet.WRAP_CONTENT, ConstraintSet.WRAP_CONTENT, R.id.record, true)
+            beside(R.id.clips, dp(48), dp(48), R.id.lenses, true)
+            beside(R.id.zoom, dp(220), dp(44), R.id.record, false)
+            beside(R.id.settings, dp(48), dp(48), R.id.zoom, false)
             bs.applyTo(b.bottomPanel)
         }
-        vis.forEach { (v, s) -> v.visibility = s }
-        bvis.forEach { (v, s) -> v.visibility = s }
+        vis.forEach { (v, st) -> v.visibility = st }
+        bvis.forEach { (v, st) -> v.visibility = st }
 
-        // Inside the panels.
-        b.infoRow.orientation = if (land) android.widget.LinearLayout.VERTICAL else android.widget.LinearLayout.HORIZONTAL
-        for (v in listOf(b.summary, b.minutes)) {
-            v.layoutParams = (v.layoutParams as android.widget.LinearLayout.LayoutParams).apply {
-                width = if (land) -1 else 0; weight = if (land) 0f else 1f
-                topMargin = if (land) dp(6) else 0
-            }
-            v.gravity = if (land) android.view.Gravity.CENTER else if (v === b.minutes) android.view.Gravity.END else android.view.Gravity.START
+        // Slimmer strips in landscape.
+        b.vu.layoutParams = (b.vu.layoutParams as android.widget.LinearLayout.LayoutParams).apply {
+            height = dp(if (land) 10 else 16); topMargin = dp(if (land) 3 else 6)
         }
-        b.timer.layoutParams = (b.timer.layoutParams as android.widget.LinearLayout.LayoutParams).apply { topMargin = if (land) dp(6) else 0 }
-        b.quick.orientation = if (land) android.widget.LinearLayout.VERTICAL else android.widget.LinearLayout.HORIZONTAL
-        b.quick.layoutParams = (b.quick.layoutParams as android.widget.LinearLayout.LayoutParams).apply {
-            height = if (land) 0 else -2; weight = if (land) 1f else 0f
-        }
+        b.divider.visibility = if (land) View.GONE else View.VISIBLE
         for (i in 0 until b.quick.childCount) {
             val c = b.quick.getChildAt(i)
-            c.layoutParams = (c.layoutParams as android.widget.LinearLayout.LayoutParams).apply {
-                if (land) { width = -1; height = 0; weight = 1f; topMargin = dp(2); bottomMargin = dp(2) }
-                else { width = 0; height = dp(46); weight = cellWeights[i]; topMargin = 0; bottomMargin = 0 }
-            }
+            c.layoutParams = (c.layoutParams as android.widget.LinearLayout.LayoutParams).apply { height = dp(if (land) 36 else 46) }
         }
-        b.lenses.orientation = if (land) android.widget.LinearLayout.VERTICAL else android.widget.LinearLayout.HORIZONTAL
-        b.zoom.vertical = land
-        b.topPanel.setBackgroundResource(if (land) R.drawable.scrim_side else R.drawable.scrim_top)
-        b.bottomPanel.setBackgroundResource(if (land) R.drawable.scrim_side else R.drawable.scrim_bottom)
         padForInsets()
         refreshHud()
     }
@@ -1277,12 +1237,13 @@ class MainActivity : AppCompatActivity() {
         val ins = lastInsets
         val cut = ins?.getInsets(WindowInsetsCompat.Type.displayCutout()) ?: androidx.core.graphics.Insets.NONE
         val gest = ins?.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()) ?: androidx.core.graphics.Insets.NONE
+        val side = dp(12)
         if (isLandscape) {
-            b.topPanel.updatePadding(left = basePad[2] + cut.left, top = basePad[0] + cut.top)
-            b.bottomPanel.updatePadding(right = basePad[3] + maxOf(cut.right, gest.right / 2), bottom = basePad[1])
+            b.topPanel.setPadding(side + cut.left, dp(3) + cut.top, side + cut.right, dp(4))
+            b.bottomPanel.setPadding(cut.left, dp(5), cut.right, dp(5) + maxOf(cut.bottom, gest.bottom / 2))
         } else {
-            b.topPanel.updatePadding(left = basePad[2], top = basePad[0] + cut.top)
-            b.bottomPanel.updatePadding(right = basePad[3], bottom = basePad[1] + maxOf(cut.bottom, gest.bottom / 2))
+            b.topPanel.setPadding(basePad[2], basePad[0] + cut.top, basePad[2], basePad[4])
+            b.bottomPanel.setPadding(0, basePad[5], 0, basePad[1] + maxOf(cut.bottom, gest.bottom / 2))
         }
     }
 
@@ -1293,7 +1254,9 @@ class MainActivity : AppCompatActivity() {
         controlsHidden = hide
         val views = listOf(b.topPanel, b.bottomPanel, b.exposure, b.focus, b.scope)
         for (v in views) {
-            if (hide) v.animate().alpha(0f).setDuration(180).withEndAction { v.visibility = View.INVISIBLE }.start()
+            // The strips go away entirely, so the picture grows to use the whole screen.
+            val gone = if (v === b.topPanel || v === b.bottomPanel) View.GONE else View.INVISIBLE
+            if (hide) v.animate().alpha(0f).setDuration(180).withEndAction { v.visibility = gone }.start()
             else if (v !== b.focus || focusMode == FocusMode.MANUAL) if (v !== b.scope || assists.scope > 0) {
                 v.visibility = View.VISIBLE; v.alpha = 0f; v.animate().alpha(1f).setDuration(180).start()
             }
