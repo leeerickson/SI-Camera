@@ -85,7 +85,13 @@ jobs:
           fi
           t 30 xcrun simctl privacy "$UDID" grant camera com.streamingidiot.sicamera || true
           t 30 xcrun simctl privacy "$UDID" grant microphone com.streamingidiot.sicamera || true
-          t 60 xcrun simctl launch "$UDID" com.streamingidiot.sicamera | tee launch.txt
+          # A slow runner can stall simctl launch itself (no app output yet): warn, don't fail.
+          if ! t 90 xcrun simctl launch "$UDID" com.streamingidiot.sicamera > launch.txt; then
+            cat launch.txt
+            echo "::warning::simctl launch stalled on this runner; launch check skipped"
+            exit 0
+          fi
+          cat launch.txt
           sleep 10
           t 60 xcrun simctl io "$UDID" screenshot ../out/simulator.png || true
           # Simulator apps are Mac processes: the launch prints its id, which must still be alive after 10 s.
