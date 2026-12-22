@@ -459,14 +459,16 @@ class MainActivity : AppCompatActivity() {
         for (q in wanted) {
             for (st in stabs) for (h in (if (choice.quality != null) allHdrs else hdrs)) {
                 if (q !in qualityOptions(cam, h)) continue
-                for (f in fpsList) attempts += Attempt(q, h, f, st)
+                // Steady first: the camera's newer preview stabilization (smooth in both the
+                // viewfinder and the file), then the older video-only kind.
+                for (f in fpsList) { if (st) attempts += Attempt(q, h, f, true, smooth = true); attempts += Attempt(q, h, f, st) }
             }
         }
         // Anything at all, best first, so the camera always starts.
         for (q in allQualities(cam)) for (h in allHdrs) if (q in qualityOptions(cam, h)) attempts += Attempt(q, h, 30, false)
         bindLog.clear()
         for (a in attempts.distinct()) {
-            if (tryBind(p, cam, a.q, a.hdr, a.fps, a.stab)) { explainTradeOffs(a); return }
+            if (tryBind(p, cam, a.q, a.hdr, a.fps, a.stab, a.smooth)) { explainTradeOffs(a); return }
         }
         toast("This camera wouldn't start with any setting.", long = true)
     }
@@ -649,7 +651,7 @@ class MainActivity : AppCompatActivity() {
         val cb = object : ImageCapture.OnImageSavedCallback {
             var left = if (raw) 2 else 1
             override fun onCaptureStarted() {
-                b.preview.animate().alpha(0.25f).setDuration(60).withEndAction { b.preview.animate().alpha(1f).setDuration(160).start() }.start()
+                flashPicture()
             }
             override fun onImageSaved(out: ImageCapture.OutputFileResults) {
                 val uri = out.savedUri
@@ -674,6 +676,16 @@ class MainActivity : AppCompatActivity() {
         val exec = ContextCompat.getMainExecutor(this)
         if (raw) ic.takePicture(photoOptions(name, "image/x-adobe-dng"), photoOptions(name, "image/jpeg"), exec, cb)
         else ic.takePicture(photoOptions(name, "image/jpeg"), exec, cb)
+    }
+
+    /** A quick dark blink over the picture so you know a photo was taken (no sound). */
+    private fun flashPicture() {
+        val v = View(this).apply { setBackgroundColor(0xFF000000.toInt()); alpha = 0f }
+        b.root.addView(v, androidx.constraintlayout.widget.ConstraintLayout.LayoutParams(b.preview.width, b.preview.height))
+        v.x = b.preview.x; v.y = b.preview.y
+        v.animate().alpha(0.75f).setDuration(60).withEndAction {
+            v.animate().alpha(0f).setDuration(160).withEndAction { b.root.removeView(v) }.start()
+        }.start()
     }
 
     private fun showLastPhoto() {
@@ -772,7 +784,7 @@ class MainActivity : AppCompatActivity() {
         ui.postDelayed({ startMic() }, 600)   // let the 8K recorder let go of the mic first
     }
 
-    private data class Attempt(val q: QualityInfo, val hdr: HdrMode, val fps: Int, val stab: Boolean)
+    private data class Attempt(val q: QualityInfo, val hdr: HdrMode, val fps: Int, val stab: Boolean, val smooth: Boolean = false)
 
     /** Says what had to give so the chosen resolution could record. */
     private fun explainTradeOffs(a: Attempt) {
@@ -791,14 +803,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
-    private fun tryBind(p: ProcessCameraProvider, cam: Cam, q: QualityInfo, hdr: HdrMode, fps: Int, wantStab: Boolean): Boolean {
+    private fun tryBind(p: ProcessCameraProvider, cam: Cam, q: QualityInfo, hdr: HdrMode, fps: Int, wantStab: Boolean, smooth: Boolean = false): Boolean {
         val caps = capabilities(cam)
         val bps = targetBitrate(q.w, q.h, fps, hdr.key != "sdr", choice.bitrate)
         val recorder = Recorder.Builder()
             .setQualitySelector(QualitySelector.from(q.quality))
             .setTargetVideoEncodingBitRate(bps)
             .build()
-        val stab = wantStab && caps.isStabilizationSupported
+        val smoothStab = wantStab && smooth && runCatching { Preview.getPreviewCapabilities(cam.info).isStabilizationSupported }.getOrDefault(false)
+        if (wantStab && smooth && !smoothStab) return false
+        val stab = wantStab && !smoothStab && caps.isStabilizationSupported
         val vc = VideoCapture.Builder(recorder)
             .setDynamicRange(hdr.range)
             .setTargetFrameRate(Range(fps, fps))
@@ -811,7 +825,7 @@ class MainActivity : AppCompatActivity() {
             androidx.camera.core.resolutionselector.ResolutionSelector.Builder()
                 .setAspectRatioStrategy(androidx.camera.core.resolutionselector.AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
                 .build()
-        )
+        ).apply { if (smoothStab) setPreviewStabilizationEnabled(true) }
         Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                 isoNow = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
@@ -859,7 +873,7 @@ class MainActivity : AppCompatActivity() {
             val res = vc.resolutionInfo?.resolution
             val w = res?.let { max(it.width, it.height) } ?: q.w
             val h = res?.let { min(it.width, it.height) } ?: q.h
-            active = Active(cam, q, hdr, fps, w, h, bps, stab)
+            active = Active(cam, q, hdr, fps, w, h, bps, stab || smoothStab)
             focusLocked = false
             readSensorRanges(cam)
             updateSkyFrame()
@@ -873,7 +887,7 @@ class MainActivity : AppCompatActivity() {
             refreshHud()
             true
         } catch (e: Exception) {
-            bindLog += "${q.label} · ${hdr.short} · $fps fps${if (stab) " · stabilized" else ""}: ${e.message ?: e.javaClass.simpleName}"
+            bindLog += "${q.label} · ${hdr.short} · $fps fps${if (smoothStab) " · smooth stabilization" else if (stab) " · stabilized" else ""}: ${e.message ?: e.javaClass.simpleName}"
             false
         }
     }
@@ -1671,6 +1685,15 @@ class MainActivity : AppCompatActivity() {
      *  whole frame still fits. The video's width runs along the screen's long side. */
     private fun applyDesqueeze() {
         val f = assists.desqueeze.coerceAtLeast(1f)
+        // The viewfinder draws straight to the screen (smooth, untouched by anything else the
+        // app is doing). Only the anamorphic stretch needs the slower kind of view that can be
+        // squeezed, so it switches over just for that.
+        val mode = if (f > 1f) androidx.camera.view.PreviewView.ImplementationMode.COMPATIBLE
+            else androidx.camera.view.PreviewView.ImplementationMode.PERFORMANCE
+        if (b.preview.implementationMode != mode && recording == null) {
+            b.preview.implementationMode = mode
+            if (camera != null) bindBest()
+        }
         val landscape = relDeg == 90 || relDeg == 270
         for (v in listOf(b.preview, b.hires, b.assist, b.overlay)) {
             v.scaleX = if (landscape) 1f / f else 1f
