@@ -75,7 +75,6 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
-import android.media.MediaActionSound
 import android.net.Uri
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.MediaStoreOutputOptions
@@ -123,7 +122,6 @@ class MainActivity : AppCompatActivity() {
     var photoMode = false; private set
     private var lastPhoto: Uri? = null
     private var shooting = false
-    private val shutterSound by lazy { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) } }
     private var recording: Recording? = null
     private val ui = Handler(Looper.getMainLooper())
 
@@ -484,6 +482,25 @@ class MainActivity : AppCompatActivity() {
             "jpeg" to "JPEG (quality 100)",
         )
     }
+    /**
+     * The largest still sizes this lens reports to apps, to show in Settings: the normal list,
+     * the slower high-resolution list (CameraX uses it when asked for the most pixels, as photo
+     * mode does) and the full-sensor mode some phones offer. Samsung keeps its 200 MP and
+     * 50 MP modes for its own camera app, so most lenses top out at the normal size.
+     */
+    @OptIn(ExperimentalCamera2Interop::class)
+    fun photoSizesReport(cam: Cam): String {
+        val ch = runCatching { Camera2CameraInfo.from(cam.info) }.getOrNull() ?: return "unknown"
+        fun mp(z: android.util.Size?) = z?.let { "${it.width}×${it.height} (${Math.round(it.width.toLong() * it.height / 1e6)} MP)" } ?: "none"
+        fun best(a: Array<android.util.Size>?) = a?.maxByOrNull { it.width.toLong() * it.height }
+        val map = ch.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val normal = best(map?.getOutputSizes(android.graphics.ImageFormat.JPEG))
+        val high = best(map?.getHighResolutionOutputSizes(android.graphics.ImageFormat.JPEG))
+        val full = if (Build.VERSION.SDK_INT >= 31) best(ch.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION)
+            ?.getOutputSizes(android.graphics.ImageFormat.JPEG)) else null
+        val sensor = ch.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        return "normal ${mp(normal)}, high-res ${mp(high)}, full-sensor mode ${mp(full)}, sensor ${mp(sensor?.let { android.util.Size(it.width, it.height) })}"
+    }
     val photoFormat get() = prefs.getString("photoFormat", "best") ?: "best"
     fun setPhotoFormat(key: String) { prefs.edit().putString("photoFormat", key).apply(); if (photoMode) bindBest() }
 
@@ -632,7 +649,6 @@ class MainActivity : AppCompatActivity() {
         val cb = object : ImageCapture.OnImageSavedCallback {
             var left = if (raw) 2 else 1
             override fun onCaptureStarted() {
-                runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
                 b.preview.animate().alpha(0.25f).setDuration(60).withEndAction { b.preview.animate().alpha(1f).setDuration(160).start() }.start()
             }
             override fun onImageSaved(out: ImageCapture.OutputFileResults) {
@@ -1506,6 +1522,10 @@ class MainActivity : AppCompatActivity() {
         }
         padForInsets()
         refreshHud()
+        if (controlsHidden) {
+            for (v in bottomExtras()) v.visibility = View.INVISIBLE
+            pictureToBottom()
+        }
     }
 
     /** Room for the camera cutout and the gesture edge, wherever they are now. */
@@ -1546,16 +1566,40 @@ class MainActivity : AppCompatActivity() {
     private fun setControlsHidden(hide: Boolean) {
         if (hide == controlsHidden) return
         controlsHidden = hide
-        val views = listOf(b.topPanel, b.bottomPanel, b.exposure, b.focus, b.scope)
-        for (v in views) {
-            // The strips go away entirely, so the picture grows to use the whole screen.
-            val gone = if (v === b.topPanel || v === b.bottomPanel) View.GONE else View.INVISIBLE
+        // Everything goes except brightness, zoom and the shutter / record button. The top
+        // strip goes away entirely and the bottom one turns see-through, so the picture fills
+        // the screen behind the three controls that stay.
+        val fade = listOf(b.topPanel, b.focus, b.scope) + bottomExtras()
+        for (v in fade) {
+            val gone = if (v === b.topPanel) View.GONE else View.INVISIBLE
             if (hide) v.animate().alpha(0f).setDuration(180).withEndAction { v.visibility = gone }.start()
             else if (v !== b.focus || focusMode == FocusMode.MANUAL) if (v !== b.scope || assists.scope > 0) {
                 v.visibility = View.VISIBLE; v.alpha = 0f; v.animate().alpha(1f).setDuration(180).start()
             }
         }
-        if (hide) toast("Swipe down to bring the controls back. The volume keys still record.")
+        if (hide) {
+            b.bottomPanel.background = null
+            ui.postDelayed({ if (controlsHidden) pictureToBottom() }, 190)
+            toast("Swipe down to bring the controls back.")
+        } else {
+            b.bottomPanel.setBackgroundResource(R.drawable.scrim_bottom)
+            applyOrientationLayout()
+        }
+    }
+
+    /** Bottom-strip controls that hide with the rest: all but zoom and the shutter. */
+    private fun bottomExtras() = (0 until b.bottomPanel.childCount).map { b.bottomPanel.getChildAt(it) }
+        .filter { it !== b.zoom && it !== b.record && it !== b.audioMeter }
+
+    /** While hidden, the picture runs to the bottom edge, under the see-through bottom strip. */
+    private fun pictureToBottom() {
+        val cs = ConstraintSet().apply { clone(b.root) }
+        for (id in listOf(R.id.preview, R.id.hires, R.id.assist, R.id.overlay)) {
+            cs.connect(id, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM)
+        }
+        val vis = (0 until b.root.childCount).map { b.root.getChildAt(it) }.associateWith { it.visibility }
+        cs.applyTo(b.root)
+        vis.forEach { (v, st) -> v.visibility = st }
     }
 
     // ---------------------------------------------------------------- Assists

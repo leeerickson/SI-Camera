@@ -104,6 +104,7 @@ class SettingsSheet(private val act: MainActivity) {
             act.setPhotoFormat(if (i == 0) "best" else formats[i - 1].first)
         }
         if (a?.photo != null) info("Photo size", "${a.width}×${a.height} (${a.megapixels} MP), the largest this lens gives apps")
+        info("Lens reports", act.photoSizesReport(cam))
         pick("Matte border", Matte.LABELS[Matte.level(act)], Matte.LABELS.mapIndexed { i, l ->
             l + when (i) { 1 -> " (very soft, about 1 stop at the edge)"; 2 -> " (about 1.7 stops at the edge)"; else -> "" } }) { i ->
             act.setMatte(i)
