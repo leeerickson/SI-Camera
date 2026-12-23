@@ -121,6 +121,7 @@ class MainActivity : AppCompatActivity() {
     /** Stills instead of video: same lenses, exposure, focus, white balance and looks. */
     var photoMode = false; private set
     private var lastPhoto: Uri? = null
+    private var lastTimerSec = -1L
     private var shooting = false
     private var recording: Recording? = null
     private val ui = Handler(Looper.getMainLooper())
@@ -289,6 +290,14 @@ class MainActivity : AppCompatActivity() {
         b.timer.text = "00:00:00"
 
         b.record.setOnClickListener { it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); toggleRecording() }
+        // The button dips the moment it's touched, so a press always feels answered.
+        b.record.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> v.animate().scaleX(0.88f).scaleY(0.88f).setDuration(70).start()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+            }
+            false
+        }
         b.settings.setOnClickListener { if (recording == null) SettingsSheet(this).show() }
         b.summary.setOnClickListener { if (recording == null) SettingsSheet(this).show() }
         setupFocusGestures()
@@ -350,6 +359,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        // A camera shouldn't doze off while you're framing a shot.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (choice.quality == Q8K.name && hiRes == null && provider != null) bindBest()
         startMic()
         ui.removeCallbacks(grabber); ui.post(grabber)
@@ -467,8 +478,19 @@ class MainActivity : AppCompatActivity() {
         // Anything at all, best first, so the camera always starts.
         for (q in allQualities(cam)) for (h in allHdrs) if (q in qualityOptions(cam, h)) attempts += Attempt(q, h, 30, false)
         bindLog.clear()
-        for (a in attempts.distinct()) {
-            if (tryBind(p, cam, a.q, a.hdr, a.fps, a.stab, a.smooth)) { explainTradeOffs(a); return }
+        // What worked last time for this lens and these settings goes first: starting and
+        // switching lenses then takes one try instead of several.
+        val memKey = "lastBind:${cam.id}:${choice.quality}:${choice.hdr}:${choice.fps}:${choice.stabilization}"
+        val remembered = prefs.getString(memKey, null)
+        val ordered = attempts.distinct().let { all ->
+            val hit = all.firstOrNull { attemptKey(it) == remembered }
+            if (hit != null) listOf(hit) + (all - hit) else all
+        }
+        for (a in ordered) {
+            if (tryBind(p, cam, a.q, a.hdr, a.fps, a.stab, a.smooth)) {
+                prefs.edit().putString(memKey, attemptKey(a)).apply()
+                explainTradeOffs(a); return
+            }
         }
         toast("This camera wouldn't start with any setting.", long = true)
     }
@@ -774,7 +796,6 @@ class MainActivity : AppCompatActivity() {
     private fun hiResStopped() {
         hiResTick?.let { ui.removeCallbacks(it) }; hiResTick = null
         lockRotation(false)
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         b.record.setBackgroundResource(R.drawable.record_idle)
         b.record.contentDescription = "Record"
         b.timer.setBackgroundResource(R.drawable.rec_badge)
@@ -783,6 +804,8 @@ class MainActivity : AppCompatActivity() {
         setControlsEnabled(true)
         ui.postDelayed({ startMic() }, 600)   // let the 8K recorder let go of the mic first
     }
+
+    private fun attemptKey(a: Attempt) = "${a.q.name}|${a.hdr.key}|${a.fps}|${a.stab}|${a.smooth}"
 
     private data class Attempt(val q: QualityInfo, val hdr: HdrMode, val fps: Int, val stab: Boolean, val smooth: Boolean = false)
 
@@ -930,6 +953,7 @@ class MainActivity : AppCompatActivity() {
     private fun onRecordEvent(ev: VideoRecordEvent) {
         when (ev) {
             is VideoRecordEvent.Start -> {
+                lastTimerSec = -1
                 lockRotation(true)
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 b.record.setBackgroundResource(R.drawable.record_live)
@@ -939,14 +963,17 @@ class MainActivity : AppCompatActivity() {
             }
             is VideoRecordEvent.Status -> {
                 val s = TimeUnit.NANOSECONDS.toSeconds(ev.recordingStats.recordedDurationNanos)
-                b.timer.text = String.format(Locale.US, "● REC  %02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
+                // Only when the second changes: each text change costs a layout pass.
+                if (s != lastTimerSec) {
+                    lastTimerSec = s
+                    b.timer.text = String.format(Locale.US, "● REC  %02d:%02d:%02d", s / 3600, (s / 60) % 60, s % 60)
+                }
                 val amp = ev.recordingStats.audioStats.audioAmplitude
                 b.vu.push(MicMeter.dbfs(amp.toFloat()))
             }
             is VideoRecordEvent.Finalize -> {
                 recording = null
                 lockRotation(false)
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 b.record.setBackgroundResource(R.drawable.record_idle)
                 b.record.contentDescription = "Record"
                 b.timer.setBackgroundResource(R.drawable.rec_badge)
@@ -1004,7 +1031,27 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
         })
-        b.preview.setOnTouchListener { _, e -> detector.onTouchEvent(e) }
+        // Pinch to zoom, as in any camera app; the zoom slider follows.
+        val pinch = android.view.ScaleGestureDetector(this, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(d: android.view.ScaleGestureDetector): Boolean {
+                val h = hiRes
+                if (h != null) {
+                    h.zoomRatio = (h.zoomRatio * d.scaleFactor).coerceIn(h.zoomRange.lower, h.zoomRange.upper)
+                    b.zoom.label = String.format(Locale.US, "%.1f×", h.zoomRatio)
+                    val lo = h.zoomRange.lower; val hi = h.zoomRange.upper
+                    if (hi > lo) b.zoom.value = (Math.log((h.zoomRatio / lo).toDouble()) / Math.log((hi / lo).toDouble())).toFloat()
+                    h.repeat()
+                } else {
+                    val z = camera?.cameraInfo?.zoomState?.value ?: return true
+                    camera?.cameraControl?.setZoomRatio((z.zoomRatio * d.scaleFactor).coerceIn(z.minZoomRatio, z.maxZoomRatio))
+                }
+                return true
+            }
+        })
+        b.preview.setOnTouchListener { _, e ->
+            pinch.onTouchEvent(e)
+            if (pinch.isInProgress || e.pointerCount > 1) true else detector.onTouchEvent(e)
+        }
     }
 
     private fun focus(x: Float, y: Float, lock: Boolean) {
