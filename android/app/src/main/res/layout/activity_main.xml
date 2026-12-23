@@ -64,10 +64,10 @@
         android:layout_height="wrap_content"
         android:background="@drawable/scrim_top"
         android:orientation="vertical"
-        android:paddingStart="12dp"
-        android:paddingTop="10dp"
-        android:paddingEnd="12dp"
-        android:paddingBottom="8dp"
+        android:paddingStart="10dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="4dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
@@ -88,7 +88,7 @@
                 android:fontFamily="@font/inter"
                 android:text="STARTING…"
                 android:textColor="@color/label"
-                android:textSize="12sp"
+                android:textSize="10sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -97,11 +97,11 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/rec_badge"
                 android:fontFamily="@font/inter"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="3dp"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="2dp"
                 android:text="00:00:00"
                 android:textColor="@color/label"
-                android:textSize="14sp"
+                android:textSize="11sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -112,7 +112,7 @@
                 android:fontFamily="@font/inter"
                 android:gravity="end"
                 android:textColor="@color/value"
-                android:textSize="12sp" />
+                android:textSize="10sp" />
         </LinearLayout>
 
         <!-- Audio level, always on: the mic while idle, the recording while recording -->
@@ -127,7 +127,7 @@
             android:id="@+id/divider"
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="5dp"
             android:background="#33FFFFFF" />
 
         <!-- Tap a cell to change it -->
@@ -208,8 +208,8 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:background="@drawable/scrim_bottom"
-        android:paddingTop="12dp"
-        android:paddingBottom="12dp"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
@@ -227,7 +227,7 @@
             android:id="@+id/lenses"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="5dp"
             android:orientation="horizontal"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
@@ -259,15 +259,15 @@
             android:paddingBottom="4dp"
             android:text="VIDEO    PHOTO"
             android:textColor="@color/value"
-            android:textSize="12sp"
+            android:textSize="10sp"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toBottomOf="@id/record" />
 
         <TextView
             android:id="@+id/clips"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
             android:layout_marginStart="28dp"
             android:background="@drawable/square_button"
             android:contentDescription="Clips: review and trim"
@@ -275,7 +275,7 @@
             android:letterSpacing="0.08"
             android:text="CLIPS"
             android:textColor="@color/label"
-            android:textSize="10sp"
+            android:textSize="8sp"
             android:textStyle="bold"
             app:layout_constraintBottom_toBottomOf="@id/record"
             app:layout_constraintStart_toStartOf="parent"
@@ -297,8 +297,8 @@
 
         <ImageButton
             android:id="@+id/settings"
-            android:layout_width="52dp"
-            android:layout_height="52dp"
+            android:layout_width="42dp"
+            android:layout_height="42dp"
             android:layout_marginEnd="28dp"
             android:background="@drawable/square_button"
             android:contentDescription="Quality settings"

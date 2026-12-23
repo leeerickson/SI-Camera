@@ -1080,16 +1080,16 @@ class MainActivity : AppCompatActivity() {
                 val on = c.id == a.cam.id
                 val tv = TextView(this).apply {
                     text = c.badge
-                    textSize = 13f
+                    textSize = 11f
                     typeface = SiType.semi(this@MainActivity)
                     setTextColor(getColor(if (on) R.color.navy_text else R.color.label))
                     setBackgroundResource(if (on) R.drawable.pill_on else R.drawable.pill_off)
-                    val px = (12 * resources.displayMetrics.density).toInt()
+                    val px = (9 * resources.displayMetrics.density).toInt()
                     setPadding(px, px * 2 / 3, px, px * 2 / 3)
                     setOnClickListener { if (recording == null) applyChoice(choice.copy(cameraId = c.id, quality = null, fps = null)) }
                 }
                 val gap = (8 * resources.displayMetrics.density).toInt()
-                val lp = android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginEnd = gap }
+                val lp = android.widget.LinearLayout.LayoutParams(-2, -2).apply { marginEnd = gap * 3 / 4 }
                 b.lenses.addView(tv, lp)
             }
         }
@@ -1517,9 +1517,9 @@ class MainActivity : AppCompatActivity() {
                 bs.connect(id, ConstraintSet.BOTTOM, R.id.record, ConstraintSet.BOTTOM)
             }
             beside(R.id.lenses, ConstraintSet.WRAP_CONTENT, ConstraintSet.WRAP_CONTENT, R.id.record, true)
-            beside(R.id.clips, dp(48), dp(48), R.id.lenses, true)
+            beside(R.id.clips, dp(38), dp(38), R.id.lenses, true)
             beside(R.id.zoom, dp(220), dp(44), R.id.record, false)
-            beside(R.id.settings, dp(48), dp(48), R.id.zoom, false)
+            beside(R.id.settings, dp(38), dp(38), R.id.zoom, false)
             bs.applyTo(b.bottomPanel)
         }
         vis.forEach { (v, st) -> v.visibility = st }
@@ -1527,12 +1527,12 @@ class MainActivity : AppCompatActivity() {
 
         // Slimmer strips in landscape.
         b.vu.layoutParams = (b.vu.layoutParams as android.widget.LinearLayout.LayoutParams).apply {
-            height = dp(if (land) 10 else 16); topMargin = dp(if (land) 3 else 6)
+            height = dp(if (land) 7 else 10); topMargin = dp(if (land) 2 else 4)
         }
         b.divider.visibility = if (land) View.GONE else View.VISIBLE
         for (i in 0 until b.quick.childCount) {
             val c = b.quick.getChildAt(i)
-            c.layoutParams = (c.layoutParams as android.widget.LinearLayout.LayoutParams).apply { height = dp(if (land) 36 else 46) }
+            c.layoutParams = (c.layoutParams as android.widget.LinearLayout.LayoutParams).apply { height = dp(if (land) 30 else 36) }
         }
         padForInsets()
         refreshHud()
