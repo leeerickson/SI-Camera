@@ -26,7 +26,9 @@ import java.io.File
  * the look always ends up in a file. The clean original is kept too. One clip at a time.
  */
 object Baker {
-    private data class Job(val uri: Uri, val look: Look, val sky: Boolean, val label: String, val matte: Float)
+    private data class Job(val uri: Uri, val look: Look, val sky: Boolean, val label: String, val matte: Float) {
+        val line get() = JobStore.line("video", uri, look, sky, matte, label)
+    }
     private val queue = ArrayDeque<Job>()
     private var running = false
     private val main = Handler(Looper.getMainLooper())
@@ -35,7 +37,9 @@ object Baker {
     var onStatus: ((String) -> Unit)? = null
 
     fun enqueue(ctx: Context, uri: Uri, look: Look, sky: Boolean, label: String, matte: Float = Matte.density(Matte.level(ctx))) {
-        queue.addLast(Job(uri, look, sky, label, matte))
+        val job = Job(uri, look, sky, label, matte)
+        JobStore.add(ctx.applicationContext, job.line)
+        queue.addLast(job)
         if (!running) next(ctx.applicationContext)
     }
 
@@ -73,18 +77,21 @@ object Baker {
                             .onSuccess { u -> main.post { Clips.add(ctx, u, "${job.label} ${name.uppercase()}"); onStatus?.invoke("Saved with $name (the clean original is kept too)") } }
                             .onFailure { e -> main.post { onStatus?.invoke("Couldn't save the graded copy: ${e.message}") } }
                         out.delete()
-                        main.post { next(ctx) }
+                        main.post { JobStore.done(ctx, job.line); next(ctx) }
                     }
                 }
                 override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
                     onStatus?.invoke("Couldn't apply the look: ${exportException.message}. The clip is saved clean; export it from Clips.")
-                    main.post { next(ctx) }
+                    main.post { JobStore.done(ctx, job.line); next(ctx) }
                 }
             })
             .build()
         val composition = Composition.Builder(EditedMediaItemSequence.Builder(edited).build())
             .setHdrMode(Composition.HDR_MODE_KEEP_HDR)
             .build()
-        transformer.start(composition, out.absolutePath)
+        try { transformer.start(composition, out.absolutePath) } catch (e: Exception) {
+            onStatus?.invoke("Couldn't apply the look: ${e.message}. The clip is saved clean; export it from Clips.")
+            JobStore.done(ctx, job.line); main.post { next(ctx) }
+        }
     }
 }

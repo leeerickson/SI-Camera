@@ -34,7 +34,9 @@ import kotlin.math.min
  * camera details, and its Ultra HDR gain map when it had one. One photo at a time.
  */
 object PhotoGrader {
-    data class Job(val uri: Uri, val name: String, val look: Look, val sky: Boolean, val matte: Float)
+    data class Job(val uri: Uri, val name: String, val look: Look, val sky: Boolean, val matte: Float) {
+        val line get() = JobStore.line("photo", uri, look, sky, matte, name)
+    }
 
     private val queue = ArrayDeque<Job>()
     private var running = false
@@ -42,6 +44,7 @@ object PhotoGrader {
     var onStatus: ((String) -> Unit)? = null
 
     fun enqueue(ctx: Context, job: Job) {
+        JobStore.add(ctx.applicationContext, job.line)
         queue.addLast(job)
         if (!running) next(ctx.applicationContext)
     }
@@ -57,6 +60,7 @@ object PhotoGrader {
                         onStatus?.invoke(if (e is OutOfMemoryError) "This photo is too big to grade on the phone; the clean one is saved."
                             else "Couldn't grade the photo: ${e.message}. The clean one is saved.")
                     }
+                JobStore.done(ctx, job.line)
                 next(ctx)
             }
         }

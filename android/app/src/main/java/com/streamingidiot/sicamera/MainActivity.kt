@@ -209,7 +209,7 @@ class MainActivity : AppCompatActivity() {
     private var autoIso = 0
     private var cameraChars: CameraCharacteristics? = null
     private val grabber = object : Runnable {
-        override fun run() { grabFrame(); ui.postDelayed(this, 160) }
+        override fun run() { grabFrame(); ui.postDelayed(this, 200) }
     }
 
     // Swipe-up clean view, and the two layouts (portrait as inflated, landscape built from it).
@@ -1259,6 +1259,11 @@ class MainActivity : AppCompatActivity() {
         b.mode.setOnLongClickListener { if (photoMode) { showPhotoFormats(); true } else false }
         refreshModeSwitch()
         PhotoGrader.onStatus = { msg -> toast(msg) }
+        // Finish any graded copies Android cut short last time.
+        JobStore.resume(this)
+        // 48 dp tap areas for the small cells and buttons, without making them look bigger.
+        TouchTargets.install(b.topPanel) { (0 until b.quick.childCount).map { b.quick.getChildAt(it) } + listOf(b.summary, b.vu) }
+        TouchTargets.install(b.bottomPanel) { listOf(b.clips, b.settings, b.mode) + (0 until b.lenses.childCount).map { b.lenses.getChildAt(it) } }
         liveLook = runCatching { Look.valueOf(prefs.getString("look", "NATURAL")!!) }.getOrDefault(Look.NATURAL)
         bakeLook = prefs.getBoolean("bakeLook", false)
         sky = prefs.getBoolean("sky", false)
@@ -1759,9 +1764,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Copies a small frame from the viewfinder and works out the aids off the main thread. */
+    /** Touches always come first: the assist grab waits while a finger is on the screen. */
+    private var touching = false
+    private var lastTouchMs = 0L
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        touching = ev.actionMasked != MotionEvent.ACTION_UP && ev.actionMasked != MotionEvent.ACTION_CANCEL
+        lastTouchMs = android.os.SystemClock.uptimeMillis()
+        return super.dispatchTouchEvent(ev)
+    }
+
     private fun grabFrame() {
         val needIso = expMode == ExpMode.S180A && hiRes == null && camera != null
         if ((!assists.needsPixels && !needIso) || analysing) return
+        if (touching || android.os.SystemClock.uptimeMillis() - lastTouchMs < 350) return
         val hi = hiRes
         val src: Bitmap
         val video: Rect
@@ -1776,13 +1791,13 @@ class MainActivity : AppCompatActivity() {
             video = Rect(0, 0, src.width, src.height)
             dest = b.overlay.videoRect()
         } else {
+            // The grab itself has to be on the main thread; shrinking it happens in the background.
             val full = b.preview.bitmap ?: return
-            val w = 400; val h = max(1, full.height * w / full.width)
+            val w = 400
             val vr = b.overlay.videoRect()
             val k = w.toFloat() / full.width
             video = Rect((vr.left * k).toInt(), (vr.top * k).toInt(), (vr.right * k).toInt(), (vr.bottom * k).toInt())
-            src = Bitmap.createScaledBitmap(full, w, h, true)
-            if (src !== full) full.recycle()
+            src = full
             dest = null
         }
         analysing = true
@@ -1790,8 +1805,9 @@ class MainActivity : AppCompatActivity() {
         val phase = zebraPhase++
         val orient = relDeg
         assistExec.execute {
-            val f = runCatching { AssistMath.analyse(src, a, video, phase, orient) }.getOrNull()
-            src.recycle()
+            val small = if (hi == null && src.width > 400) Bitmap.createScaledBitmap(src, 400, max(1, src.height * 400 / src.width), true).also { if (it !== src) src.recycle() } else src
+            val f = runCatching { AssistMath.analyse(small, a, video, phase, orient) }.getOrNull()
+            small.recycle()
             ui.post {
                 analysing = false
                 if (f == null) return@post
