@@ -1453,6 +1453,16 @@ class MainActivity : AppCompatActivity() {
         updateSkyFrame()
         if (assists.desqueeze > 1f) applyDesqueeze()
         b.assist.show(null)
+        // The direct-to-screen viewfinder keeps its old shape across a turn the activity handles
+        // itself, which stretches the picture. Once the new layout is in, give the camera a
+        // fresh surface so it's drawn the right shape and way up again.
+        if (b.preview.implementationMode == androidx.camera.view.PreviewView.ImplementationMode.PERFORMANCE) {
+            b.preview.post {
+                val p = previewUseCase ?: return@post
+                p.surfaceProvider = null
+                p.surfaceProvider = b.preview.surfaceProvider
+            }
+        }
     }
 
     /** The screen follows the phone between takes; during a take it stays put. */
