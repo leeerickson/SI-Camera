@@ -83,6 +83,7 @@ class HiResRecorder(
     /** Manual focus in diopters (0 = infinity); null keeps continuous autofocus. */
     var focusDiopters: Float? = null
     var profile = Profile.STANDARD
+    var aeLock = false
     var mic: android.media.AudioDeviceInfo? = null
 
     val evRange: Range<Int> = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE) ?: Range(0, 0)
@@ -197,6 +198,7 @@ class HiResRecorder(
                 set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, evIndex.coerceIn(evRange.lower, evRange.upper))
                 set(CaptureRequest.CONTROL_AWB_MODE, awbMode)
                 set(CaptureRequest.CONTROL_AWB_LOCK, awbLock)
+                set(CaptureRequest.CONTROL_AE_LOCK, aeLock)
                 if (Build.VERSION.SDK_INT >= 30) set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio.coerceIn(zoomRange.lower, zoomRange.upper))
                 if (zoomOverrideOk(chars)) set(CaptureRequest.CONTROL_SETTINGS_OVERRIDE, CaptureRequest.CONTROL_SETTINGS_OVERRIDE_ZOOM)
             }.build()

@@ -65,6 +65,7 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-video:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
+    implementation("androidx.camera:camera-extensions:$camerax")
     // Runs the Media3 look shader on the live camera feed.
     implementation("androidx.camera.media3:media3-effect:1.0.0-alpha04")
 

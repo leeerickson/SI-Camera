@@ -93,6 +93,8 @@ class SettingsSheet(private val act: MainActivity) {
             act.applyChoice(c.copy(profile = profiles[i].key))
             if (profiles[i] == Profile.FLAT) act.toast("Flat: sharpening off and, in SDR, a log-style curve. In HDR, HLG already holds the highlights like a log curve, so it stays on.", long = true)
         }
+        pick("Exposure during a take", if (act.lockExposureOnRecord) "Locked when you press record" else "Follows the scene",
+            listOf("Follows the scene", "Locked when you press record (auto exposure)")) { i -> act.setLockExposureOnRecord(i == 1) }
         pick("Stabilization", if (c.stabilization) "On" else "Off (full sensor width)", listOf("On", "Off (full sensor width)")) { i ->
             act.applyChoice(c.copy(stabilization = i == 0))
         }

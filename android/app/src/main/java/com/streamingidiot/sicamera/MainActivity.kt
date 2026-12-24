@@ -142,6 +142,18 @@ class MainActivity : AppCompatActivity() {
     private var focusLocked = false
     /** Exposure held by a tap lock (auto exposure only). */
     private var aeLocked = false
+    /** Exposure held only because a take is running (Settings › Exposure during a take). */
+    private var aeLockedForTake = false
+    val lockExposureOnRecord get() = prefs.getBoolean("recAeLock", false)
+    fun setLockExposureOnRecord(on: Boolean) = prefs.edit().putBoolean("recAeLock", on).apply()
+
+    /** Holds auto exposure for the length of a take, when that's chosen. */
+    private fun takeStarted() {
+        if (lockExposureOnRecord && expMode == ExpMode.AUTO && !aeLocked) { aeLocked = true; aeLockedForTake = true; pushOptions() }
+    }
+    private fun takeEnded() {
+        if (aeLockedForTake) { aeLockedForTake = false; if (!focusLocked) { aeLocked = false; pushOptions() } }
+    }
 
     // Live look on the viewfinder (and optionally baked into the recording).
     private var liveLook = Look.NATURAL
@@ -421,7 +433,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (cams.isEmpty()) { b.summary.text = "NO CAMERA"; return@addListener }
-            bindBest()
+            val ext = androidx.camera.extensions.ExtensionsManager.getInstanceAsync(this, p)
+            ext.addListener({
+                extensions = runCatching { ext.get() }.getOrNull()
+                bindBest()
+            }, ContextCompat.getMainExecutor(this))
         }, ContextCompat.getMainExecutor(this))
     }
 
@@ -520,6 +536,7 @@ class MainActivity : AppCompatActivity() {
             ("uhdr" to "Ultra HDR JPEG (HDR gain map)").takeIf { ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR in f },
             ("raw" to "RAW (DNG) + JPEG").takeIf { ImageCapture.OUTPUT_FORMAT_RAW_JPEG in f },
             "jpeg" to "JPEG (quality 100)",
+            ("night" to "Night (several frames merged, for low light)").takeIf { nightAvailable(cam) },
         )
     }
     /**
@@ -541,8 +558,16 @@ class MainActivity : AppCompatActivity() {
         val sensor = ch.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
         return "normal ${mp(normal)}, high-res ${mp(high)}, full-sensor mode ${mp(full)}, sensor ${mp(sensor?.let { android.util.Size(it.width, it.height) })}"
     }
+    /** The phone maker's own photo modes, shared with apps through CameraX (Samsung shares Night). */
+    private var extensions: androidx.camera.extensions.ExtensionsManager? = null
+    fun nightAvailable(cam: Cam) = runCatching {
+        extensions?.isExtensionAvailable(cam.info.cameraSelector, androidx.camera.extensions.ExtensionMode.NIGHT) == true
+    }.getOrDefault(false)
+    /** Night mode runs the maker's own processing, so the live look and manual controls are set aside. */
+    private var nightOn = false
+
     val photoFormat get() = prefs.getString("photoFormat", "best") ?: "best"
-    fun setPhotoFormat(key: String) { prefs.edit().putString("photoFormat", key).apply(); if (photoMode) bindBest() }
+    fun setPhotoFormat(key: String) { prefs.edit().putString("photoFormat", key).apply(); if (key == "night") toast("Night merges several frames for clean low-light shots. Hold still for a moment. The live look and manual exposure are off in this mode; a baked look is still applied.", long = true); if (photoMode) bindBest() }
 
     fun setPhotoMode(on: Boolean) {
         if (on == photoMode) return
@@ -602,12 +627,18 @@ class MainActivity : AppCompatActivity() {
             .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
             .apply { if (fullRes) setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE) }
             .build()
+        val night = fmt == "night"
+        val ext = extensions
+        if (night && ext == null) return false
+        val selector2 = if (night) ext!!.getExtensionEnabledCameraSelector(cam.info.cameraSelector, androidx.camera.extensions.ExtensionMode.NIGHT)
+            else cam.info.cameraSelector
         val ic = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .setJpegQuality(100)
             .setResolutionSelector(selector)
             .setTargetRotation(deviceDeg / 90)
             .setOutputFormat(when (fmt) {
+                "night" -> ImageCapture.OUTPUT_FORMAT_JPEG
                 "uhdr" -> ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR
                 "raw" -> ImageCapture.OUTPUT_FORMAT_RAW_JPEG
                 else -> ImageCapture.OUTPUT_FORMAT_JPEG
@@ -616,7 +647,7 @@ class MainActivity : AppCompatActivity() {
         val previewBuilder = Preview.Builder().setResolutionSelector(
             ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY).build()
         )
-        Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
+        if (!night) Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
                 isoNow = result.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0
                 shutterNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
@@ -633,11 +664,13 @@ class MainActivity : AppCompatActivity() {
             val group = UseCaseGroup.Builder().addUseCase(preview).addUseCase(ic)
             effect?.let { group.addEffect(it) }
             p.unbindAll()
-            camera = p.bindToLifecycle(this, cam.info.cameraSelector, group.build())
+            camera = p.bindToLifecycle(this, selector2, group.build())
         }
         return try {
             lookEffect?.close(); lookEffect = null
-            val effect = makeLookEffect()
+            nightOn = night
+            // Effects can't run alongside the maker's night processing.
+            val effect = if (night) null else makeLookEffect()
             lookUnavailable = false
             try { bindWith(effect); lookEffect = effect } catch (e: Exception) {
                 if (effect == null) throw e
@@ -648,7 +681,7 @@ class MainActivity : AppCompatActivity() {
             val res = ic.resolutionInfo?.resolution
             val w = res?.let { max(it.width, it.height) } ?: 4000
             val h = res?.let { min(it.width, it.height) } ?: 3000
-            val label = when (fmt) { "uhdr" -> "ULTRA HDR"; "raw" -> "RAW + JPEG"; else -> "JPEG 100" }
+            val label = when (fmt) { "uhdr" -> "ULTRA HDR"; "raw" -> "RAW + JPEG"; "night" -> "NIGHT"; else -> "JPEG 100" }
             active = Active(cam, QUALITIES.first(), HDR_MODES.last(), 30, w, h, 0, false, photo = label)
             focusLocked = false; aeLocked = false
             readSensorRanges(cam)
@@ -736,6 +769,7 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- 8K
 
     private fun start8K(p: ProcessCameraProvider, cam: Cam) {
+        nightOn = false
         stop8K()
         p.unbindAll(); camera = null; videoCapture = null
         lookEffect?.close(); lookEffect = null
@@ -790,6 +824,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hiResStarted() {
+        takeStarted()
         lockRotation(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         b.record.setBackgroundResource(R.drawable.record_live)
@@ -811,6 +846,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun hiResStopped() {
         hiResTick?.let { ui.removeCallbacks(it) }; hiResTick = null
+        takeEnded()
         lockRotation(false)
         b.record.setBackgroundResource(R.drawable.record_idle)
         b.record.contentDescription = "Record"
@@ -886,6 +922,7 @@ class MainActivity : AppCompatActivity() {
         }
         return try {
             lookEffect?.close(); lookEffect = null
+            nightOn = false
             val effect = makeLookEffect()
             lookUnavailable = false
             try {
@@ -970,6 +1007,7 @@ class MainActivity : AppCompatActivity() {
         when (ev) {
             is VideoRecordEvent.Start -> {
                 lastTimerSec = -1
+                takeStarted()
                 setQuickShown(false)
                 lockRotation(true)
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -990,6 +1028,7 @@ class MainActivity : AppCompatActivity() {
             }
             is VideoRecordEvent.Finalize -> {
                 recording = null
+                takeEnded()
                 lockRotation(false)
                 b.record.setBackgroundResource(R.drawable.record_idle)
                 b.record.contentDescription = "Record"
@@ -1103,7 +1142,7 @@ class MainActivity : AppCompatActivity() {
     private fun unlockFocus() {
         camera?.cameraControl?.cancelFocusAndMetering()
         focusLocked = false
-        if (aeLocked) { aeLocked = false; pushOptions() }
+        if (aeLocked && !aeLockedForTake) { aeLocked = false; pushOptions() }
         refreshHud()
         refreshModeChips()
         toast("Focus unlocked.")
@@ -1349,7 +1388,7 @@ class MainActivity : AppCompatActivity() {
         val profile = Profile.of(choice.profile)
         hiRes?.let { h ->
             // 8K runs auto exposure with the slider as exposure compensation.
-            h.awbMode = wb.mode; h.awbLock = wb == Wb.LOCK
+            h.awbMode = wb.mode; h.awbLock = wb == Wb.LOCK; h.aeLock = aeLocked
             h.evIndex = Math.round(h.evRange.lower + expValue * (h.evRange.upper - h.evRange.lower))
             h.focusDiopters = if (focusMode == FocusMode.MANUAL) focusDiopters else null
             h.profile = profile
@@ -1357,6 +1396,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val cam = camera ?: return
+        if (nightOn) return   // the maker's night processing sets exposure itself
         val fps = active?.fps ?: 30
         val o = CaptureRequestOptions.Builder()
         o.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, wb.mode)
