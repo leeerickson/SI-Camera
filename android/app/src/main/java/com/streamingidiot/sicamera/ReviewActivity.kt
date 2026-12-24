@@ -307,7 +307,7 @@ class ReviewActivity : AppCompatActivity() {
             .setVideoMimeType(MimeTypes.VIDEO_H265)
             .setEncoderFactory(
                 DefaultEncoderFactory.Builder(this)
-                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(120_000_000).build())
+                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(exportBitrate(this, uri)).build())
                     .build()
             )
             .addListener(object : Transformer.Listener {

@@ -66,7 +66,7 @@ object Baker {
             .setVideoMimeType(MimeTypes.VIDEO_H265)
             .setEncoderFactory(
                 DefaultEncoderFactory.Builder(ctx)
-                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(120_000_000).build())
+                    .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(exportBitrate(ctx, job.uri)).build())
                     .build()
             )
             .addListener(object : Transformer.Listener {
@@ -94,4 +94,17 @@ object Baker {
             JobStore.done(ctx, job.line); main.post { next(ctx) }
         }
     }
+}
+
+/** Bitrate for a re-encoded clip: HEVC at about 85% of the original's H.264 rate keeps the
+ *  detail it was shot with (more for Extreme 4K60, less waste for 1080p). */
+fun exportBitrate(ctx: android.content.Context, uri: android.net.Uri): Int {
+    val src = runCatching {
+        android.media.MediaMetadataRetriever().run {
+            setDataSource(ctx, uri)
+            val b = extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
+            release(); b
+        }
+    }.getOrNull() ?: return 120_000_000
+    return (src * 0.85).toLong().coerceIn(40_000_000L, 300_000_000L).toInt()
 }

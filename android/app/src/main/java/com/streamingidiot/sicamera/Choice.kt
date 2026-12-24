@@ -98,12 +98,14 @@ enum class Profile(val key: String, val label: String, val short: String) {
 interface ReqSetter { fun <T : Any> set(key: CaptureRequest.Key<T>, value: T) }
 
 /** Writes the profile's options. [sdr] says whether the tone curve may be replaced. */
-fun applyProfile(p: Profile, chars: (CameraCharacteristics.Key<IntArray>) -> IntArray?, sdr: Boolean, out: ReqSetter) {
+fun applyProfile(p: Profile, chars: (CameraCharacteristics.Key<IntArray>) -> IntArray?, sdr: Boolean, out: ReqSetter, still: Boolean = false) {
     if (p == Profile.STANDARD) return
     val edges = chars(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES) ?: intArrayOf()
     if (CaptureRequest.EDGE_MODE_OFF in edges) out.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_OFF)
     val nr = chars(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES) ?: intArrayOf()
-    if (CaptureRequest.NOISE_REDUCTION_MODE_FAST in nr) out.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
+    // Photos get the camera's best noise reduction; video keeps the light, real-time kind.
+    if (still && CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY in nr) out.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+    else if (CaptureRequest.NOISE_REDUCTION_MODE_FAST in nr) out.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST)
     if (p == Profile.FLAT && sdr) {
         val tm = chars(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES) ?: intArrayOf()
         if (CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE in tm) {

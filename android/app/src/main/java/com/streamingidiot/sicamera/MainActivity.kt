@@ -140,6 +140,8 @@ class MainActivity : AppCompatActivity() {
     var choice = Choice(); private set
     var active: Active? = null; private set
     private var focusLocked = false
+    /** Exposure held by a tap lock (auto exposure only). */
+    private var aeLocked = false
 
     // Live look on the viewfinder (and optionally baked into the recording).
     private var liveLook = Look.NATURAL
@@ -648,7 +650,7 @@ class MainActivity : AppCompatActivity() {
             val h = res?.let { min(it.width, it.height) } ?: 3000
             val label = when (fmt) { "uhdr" -> "ULTRA HDR"; "raw" -> "RAW + JPEG"; else -> "JPEG 100" }
             active = Active(cam, QUALITIES.first(), HDR_MODES.last(), 30, w, h, 0, false, photo = label)
-            focusLocked = false
+            focusLocked = false; aeLocked = false
             readSensorRanges(cam)
             updateSkyFrame()
             b.overlay.videoW = w; b.overlay.videoH = h; b.overlay.invalidate()
@@ -911,7 +913,7 @@ class MainActivity : AppCompatActivity() {
             val w = res?.let { max(it.width, it.height) } ?: q.w
             val h = res?.let { min(it.width, it.height) } ?: q.h
             active = Active(cam, q, hdr, fps, w, h, bps, stab || smoothStab)
-            focusLocked = false
+            focusLocked = false; aeLocked = false
             readSensorRanges(cam)
             updateSkyFrame()
             b.overlay.videoW = w; b.overlay.videoH = h; b.overlay.invalidate()
@@ -996,11 +998,17 @@ class MainActivity : AppCompatActivity() {
                 b.audioMeter.progress = 0
                 setControlsEnabled(true)
                 startMic()
-                if (ev.hasError() && ev.error != VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE) {
+                // Some stops still leave a good file: full storage, a size or time limit, or the
+                // camera going away (a call, the app closing). Keep those and say why it ended.
+                val keeps = ev.error in setOf(VideoRecordEvent.Finalize.ERROR_NONE, VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE,
+                    VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE, VideoRecordEvent.Finalize.ERROR_FILE_SIZE_LIMIT_REACHED,
+                    VideoRecordEvent.Finalize.ERROR_DURATION_LIMIT_REACHED) && ev.outputResults.outputUri != android.net.Uri.EMPTY
+                if (!keeps) {
                     toast("Recording stopped: ${ev.cause?.message ?: "error ${ev.error}"}", long = true)
                 } else {
+                    if (ev.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) toast("Storage is full, so the clip ended there. It's saved.", long = true)
                     Clips.add(this, ev.outputResults.outputUri, active?.summary ?: "CLIP")
-                    toast("Saved to Movies › SI Camera")
+                    if (ev.error != VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) toast("Saved to Movies › SI Camera")
                     if (bakeLook && graded) Baker.enqueue(this, ev.outputResults.outputUri, liveLook, sky, active?.summary ?: "CLIP")
                 }
                 refreshStorage()
@@ -1075,8 +1083,11 @@ class MainActivity : AppCompatActivity() {
         val cam = camera ?: return
         val point = b.preview.meteringPointFactory.createPoint(x, y)
         val action = FocusMeteringAction.Builder(point).apply { if (lock) disableAutoCancel() }.build()
-        cam.cameraControl.startFocusAndMetering(action)
+        aeLocked = false; pushOptions()
+        val f = cam.cameraControl.startFocusAndMetering(action)
         focusLocked = lock
+        // Lock exposure once the camera has metered the tapped spot.
+        if (lock) f.addListener({ if (focusLocked) { aeLocked = true; pushOptions() } }, ContextCompat.getMainExecutor(this))
         b.focusRing.apply {
             translationX = b.preview.left + x - width / 2f; translationY = b.preview.top + y - height / 2f
             background.setTint(getColor(if (lock) R.color.gold else R.color.cyan))
@@ -1092,6 +1103,7 @@ class MainActivity : AppCompatActivity() {
     private fun unlockFocus() {
         camera?.cameraControl?.cancelFocusAndMetering()
         focusLocked = false
+        if (aeLocked) { aeLocked = false; pushOptions() }
         refreshHud()
         refreshModeChips()
         toast("Focus unlocked.")
@@ -1110,7 +1122,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setFocusMode(m: FocusMode) {
         if (m == FocusMode.MANUAL && minFocusDiopters <= 0f) { toast("This lens doesn't allow manual focus."); return }
-        if (focusLocked) { camera?.cameraControl?.cancelFocusAndMetering(); focusLocked = false }
+        if (focusLocked) { camera?.cameraControl?.cancelFocusAndMetering(); focusLocked = false; aeLocked = false; pushOptions() }
         focusMode = m
         prefs.edit().putString("focus", m.name).apply()
         b.focus.visibility = if (m == FocusMode.MANUAL) View.VISIBLE else View.GONE
@@ -1352,6 +1364,8 @@ class MainActivity : AppCompatActivity() {
         val iso = isoRange; val exp = expRange
         if (expMode == ExpMode.AUTO || iso == null || exp == null) {
             o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            // A tap lock really holds exposure, so brightness doesn't pump as the scene changes.
+            o.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, aeLocked)
             val st = cam.cameraInfo.exposureState
             if (st.isExposureCompensationSupported) {
                 val r = st.exposureCompensationRange
@@ -1386,7 +1400,7 @@ class MainActivity : AppCompatActivity() {
         val ch = cameraChars
         if (ch != null) applyProfile(profile, { k -> ch.get(k) }, sdr = active?.hdr?.key == "sdr", out = object : ReqSetter {
             override fun <T : Any> set(key: CaptureRequest.Key<T>, value: T) { o.setCaptureRequestOption(key, value) }
-        })
+        }, still = imageCapture != null)
         // Android 14+: apply each zoom step in the very next frame, with crop, lens choice and
         // 3A moving together. Without it a zoom in motion can show frames from mixed settings.
         if (ch != null && zoomOverrideOk(ch))
