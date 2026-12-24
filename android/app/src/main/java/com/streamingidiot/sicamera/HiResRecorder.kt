@@ -198,6 +198,7 @@ class HiResRecorder(
                 set(CaptureRequest.CONTROL_AWB_MODE, awbMode)
                 set(CaptureRequest.CONTROL_AWB_LOCK, awbLock)
                 if (Build.VERSION.SDK_INT >= 30) set(CaptureRequest.CONTROL_ZOOM_RATIO, zoomRatio.coerceIn(zoomRange.lower, zoomRange.upper))
+                if (zoomOverrideOk(chars)) set(CaptureRequest.CONTROL_SETTINGS_OVERRIDE, CaptureRequest.CONTROL_SETTINGS_OVERRIDE_ZOOM)
             }.build()
             s.setRepeatingRequest(req, readout, bg)
         }

@@ -655,7 +655,7 @@ class MainActivity : AppCompatActivity() {
             camera?.cameraInfo?.zoomState?.removeObservers(this)
             camera?.cameraInfo?.zoomState?.observe(this) { z ->
                 b.zoom.label = String.format(Locale.US, "%.1f×", z.zoomRatio)
-                if (!zoomGlide.running) { b.zoom.value = z.linearZoom; zoomGlide.jump(z.linearZoom) }
+                if (!zoomGlide.busy) { b.zoom.value = z.linearZoom; zoomGlide.jump(z.linearZoom) }
             }
             applyControls()
             refreshHud()
@@ -918,7 +918,7 @@ class MainActivity : AppCompatActivity() {
             camera?.cameraInfo?.zoomState?.removeObservers(this)
             camera?.cameraInfo?.zoomState?.observe(this) { z ->
                 b.zoom.label = String.format(Locale.US, "%.1f×", z.zoomRatio)
-                if (!zoomGlide.running) { b.zoom.value = z.linearZoom; zoomGlide.jump(z.linearZoom) }
+                if (!zoomGlide.busy) { b.zoom.value = z.linearZoom; zoomGlide.jump(z.linearZoom) }
             }
             applyControls()
             refreshHud()
@@ -1387,6 +1387,10 @@ class MainActivity : AppCompatActivity() {
         if (ch != null) applyProfile(profile, { k -> ch.get(k) }, sdr = active?.hdr?.key == "sdr", out = object : ReqSetter {
             override fun <T : Any> set(key: CaptureRequest.Key<T>, value: T) { o.setCaptureRequestOption(key, value) }
         })
+        // Android 14+: apply each zoom step in the very next frame, with crop, lens choice and
+        // 3A moving together. Without it a zoom in motion can show frames from mixed settings.
+        if (ch != null && zoomOverrideOk(ch))
+            o.setCaptureRequestOption(CaptureRequest.CONTROL_SETTINGS_OVERRIDE, CaptureRequest.CONTROL_SETTINGS_OVERRIDE_ZOOM)
         Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(o.build())
     }
 

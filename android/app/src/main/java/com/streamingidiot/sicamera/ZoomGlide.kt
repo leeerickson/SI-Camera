@@ -15,6 +15,10 @@ class ZoomGlide(private val apply: (Float) -> Unit) : Choreographer.FrameCallbac
     private var target = 0f
     private var lastNs = 0L
     var running = false; private set
+    /** When the last glide landed; the camera reports zoom a few frames late. */
+    var landedAt = 0L; private set
+    /** Still moving, or landed so recently that the camera's zoom reports are out of date. */
+    val busy get() = running || android.os.SystemClock.uptimeMillis() - landedAt < 600
 
     /** Glide to [t]. */
     fun to(t: Float) {
@@ -41,6 +45,7 @@ class ZoomGlide(private val apply: (Float) -> Unit) : Choreographer.FrameCallbac
         }
         if (abs(target - pos) < 0.0006f && abs(vel) < 0.01f) {
             pos = target; vel = 0f; running = false
+            landedAt = android.os.SystemClock.uptimeMillis()
             apply(pos)
             return
         }
@@ -54,4 +59,11 @@ class ZoomGlide(private val apply: (Float) -> Unit) : Choreographer.FrameCallbac
         /** Top speed in slider widths per second. */
         const val MAX_SPEED = 1.2f
     }
+}
+
+/** True when the camera can apply zoom changes ahead of the request queue (Android 14+). */
+fun zoomOverrideOk(chars: android.hardware.camera2.CameraCharacteristics): Boolean {
+    if (android.os.Build.VERSION.SDK_INT < 34) return false
+    val modes = chars.get(android.hardware.camera2.CameraCharacteristics.CONTROL_AVAILABLE_SETTINGS_OVERRIDES) ?: return false
+    return modes.contains(android.hardware.camera2.CameraMetadata.CONTROL_SETTINGS_OVERRIDE_ZOOM)
 }
