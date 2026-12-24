@@ -944,6 +944,13 @@ class MainActivity : AppCompatActivity() {
                 bindWith(null)
                 lookUnavailable = true
             }
+            // A bind that quietly came up smaller than asked (a shared stream, a stabilization
+            // limit) isn't what was chosen: try the next combination instead of settling.
+            val gotRes = vc.resolutionInfo?.resolution
+            if (gotRes != null && max(gotRes.width, gotRes.height) < q.w * 0.95) {
+                bindLog += "${q.label} · ${hdr.short} · $fps fps: came up at ${gotRes.width}×${gotRes.height}"
+                return false
+            }
             videoCapture = vc
             imageCapture = null
             val res = vc.resolutionInfo?.resolution
@@ -1292,6 +1299,9 @@ class MainActivity : AppCompatActivity() {
                 }.show()
         }
         b.guides.setOnClickListener { showAssists() }
+        b.resMode.setOnClickListener { showResolutions() }
+        // Long press on the top line opens Settings, as a tap used to.
+        b.summary.setOnLongClickListener { if (recording == null && hiRes?.recording != true) SettingsSheet(this).show(); true }
         assists = Assists(
             zebra = prefs.getInt("zebra", 0), falseColour = prefs.getBoolean("falseColour", false),
             peaking = prefs.getBoolean("peaking", false), scope = prefs.getInt("scope", 0),
@@ -1475,7 +1485,28 @@ class MainActivity : AppCompatActivity() {
         val on = listOf(b.overlay.center, b.overlay.thirds, b.overlay.safe, b.overlay.level).count { it } +
             listOf(assists.zebra > 0, assists.falseColour, assists.peaking, assists.scope > 0, assists.desqueeze > 1f).count { it }
         b.guides.text = cell("ASSIST", if (on == 0) "OFF" else "$on ON")
+        val a = active
+        b.resMode.text = when {
+            a == null -> cell("RES", "…")
+            a.photo != null -> cell("PHOTO", "${a.megapixels} MP")
+            else -> cell("RES", "${if (a.width >= 7680) "8K" else if (a.width >= 3840) "4K" else "${min(a.width, a.height)}p"} ${a.fps}",
+                if (a.width >= 3840) R.color.accent1 else R.color.label)
+        }
         b.exposure.value = expValue
+    }
+
+    /** Resolution straight from the camera screen: every size this lens records, best first. */
+    private fun showResolutions() {
+        if (recording != null || hiRes?.recording == true) return
+        if (photoMode) { showPhotoFormats(); return }
+        val cam = currentCam() ?: return
+        val qs = (if (HiResRecorder.supports8K(this, cam.id)) listOf(Q8K) else emptyList()) + allQualities(cam)
+        val items = listOf("Best") + qs.map { it.label }
+        val now = choice.quality?.let { n -> qs.indexOfFirst { it.name == n } + 1 } ?: 0
+        AlertDialog.Builder(this).setTitle("Resolution")
+            .setSingleChoiceItems(items.toTypedArray(), now) { d, i ->
+                d.dismiss(); applyChoice(choice.copy(quality = if (i == 0) null else qs[i - 1].name))
+            }.setNeutralButton("More settings") { _, _ -> SettingsSheet(this).show() }.show()
     }
 
     private fun refreshReadout() {
