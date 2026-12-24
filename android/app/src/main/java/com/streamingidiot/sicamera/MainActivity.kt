@@ -117,48 +117,14 @@ class MainActivity : AppCompatActivity() {
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
     /** Eases zoom toward the slider so even a fast slide moves smoothly. */
-    private val zoomGlide = ZoomGlide { v -> sendZoom(v) }
-    /** Zoom requests go to the camera at most one at a time: a new one waits for the last to land. */
-    private var zoomInFlight = false
-    private var zoomPending: Float? = null
-    private var zoomSent = -1f
-    private var zoomSentAt = 0L
-
-    private fun sendZoom(v: Float) {
-        // Skip steps too small to see; they only cost the camera a fresh request.
-        if (zoomSent >= 0f && kotlin.math.abs(v - zoomSent) < 0.002f) return
-        val now = android.os.SystemClock.uptimeMillis()
+    private val zoomGlide = ZoomGlide { v ->
         val h = hiRes
         if (h != null) {
-            // Each step rebuilds the repeating request, so cap it near 30 a second.
-            if (now - zoomSentAt < 30 && !(v == 0f || v == 1f)) { zoomPending = v; scheduleZoomFlush(); return }
-            zoomSent = v; zoomSentAt = now
             val lo = h.zoomRange.lower; val hi = h.zoomRange.upper
             h.zoomRatio = (lo * Math.pow((hi / lo).toDouble(), v.toDouble())).toFloat()
             b.zoom.label = String.format(Locale.US, "%.1f×", h.zoomRatio)
             h.repeat()
-            return
-        }
-        val c = camera ?: return
-        if (zoomInFlight) { zoomPending = v; return }
-        zoomInFlight = true; zoomSent = v; zoomSentAt = now
-        val f = c.cameraControl.setLinearZoom(v)
-        f.addListener({
-            zoomInFlight = false
-            val next = zoomPending; zoomPending = null
-            if (next != null) sendZoom(next)
-        }, ContextCompat.getMainExecutor(this))
-    }
-
-    private var zoomFlushPosted = false
-    private fun scheduleZoomFlush() {
-        if (zoomFlushPosted) return
-        zoomFlushPosted = true
-        b.root.postDelayed({
-            zoomFlushPosted = false
-            val next = zoomPending; zoomPending = null
-            if (next != null) sendZoom(next)
-        }, 32)
+        } else camera?.cameraControl?.setLinearZoom(v)
     }
     private var videoCapture: VideoCapture<Recorder>? = null
     private var imageCapture: ImageCapture? = null
