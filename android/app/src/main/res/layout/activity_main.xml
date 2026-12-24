@@ -208,8 +208,8 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:background="@drawable/scrim_bottom"
-        android:paddingTop="8dp"
-        android:paddingBottom="8dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent">
@@ -259,15 +259,15 @@
             android:paddingBottom="4dp"
             android:text="VIDEO    PHOTO"
             android:textColor="@color/value"
-            android:textSize="10sp"
+            android:textSize="9sp"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent"
             app:layout_constraintTop_toBottomOf="@id/record" />
 
         <TextView
             android:id="@+id/clips"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:layout_marginStart="28dp"
             android:background="@drawable/square_button"
             android:contentDescription="Clips: review and trim"
@@ -275,7 +275,7 @@
             android:letterSpacing="0.08"
             android:text="CLIPS"
             android:textColor="@color/label"
-            android:textSize="8sp"
+            android:textSize="7sp"
             android:textStyle="bold"
             app:layout_constraintBottom_toBottomOf="@id/record"
             app:layout_constraintStart_toStartOf="parent"
@@ -297,8 +297,8 @@
 
         <ImageButton
             android:id="@+id/settings"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:layout_marginEnd="28dp"
             android:background="@drawable/square_button"
             android:contentDescription="Quality settings"

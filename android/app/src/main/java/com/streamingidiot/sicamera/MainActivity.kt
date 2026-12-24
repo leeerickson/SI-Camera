@@ -299,7 +299,11 @@ class MainActivity : AppCompatActivity() {
             false
         }
         b.settings.setOnClickListener { if (recording == null) SettingsSheet(this).show() }
-        b.summary.setOnClickListener { if (recording == null) SettingsSheet(this).show() }
+        // The setting cells stay tucked away until you want them: tap the top line to show them,
+        // and they fold away again a few seconds after you stop using them.
+        b.summary.setOnClickListener { setQuickShown(!quickShown) }
+        b.minutes.setOnClickListener { setQuickShown(!quickShown) }
+        b.quick.visibility = View.GONE
         setupFocusGestures()
         watchThermal()
         setupControls()
@@ -954,6 +958,7 @@ class MainActivity : AppCompatActivity() {
         when (ev) {
             is VideoRecordEvent.Start -> {
                 lastTimerSec = -1
+                setQuickShown(false)
                 lockRotation(true)
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 b.record.setBackgroundResource(R.drawable.record_live)
@@ -1118,8 +1123,9 @@ class MainActivity : AppCompatActivity() {
 
     fun refreshHud() {
         val a = active ?: return
-        b.summary.text = if (a.photo != null) "PHOTO  ${a.megapixels} MP\n${a.photo}" + (if (focusLocked) "  LOCK" else "")
-            else a.summary.replace(" · ", "  ") + "\n${a.bitrate / 1_000_000} Mb/s" + (if (focusLocked) "  LOCK" else "")
+        // One slim line; the chevron says the setting cells are tucked away under it.
+        b.summary.text = (if (a.photo != null) "PHOTO  ${a.megapixels} MP  ${a.photo}" else a.summary.replace(" · ", "  ")) +
+            (if (focusLocked) "  LOCK" else "") + if (quickShown) "  ▴" else "  ▾"
         b.timer.text = if (a.photo != null) "● PHOTO" else if (recording == null && hiRes?.recording != true) "00:00:00" else b.timer.text
         b.lenses.removeAllViews()
         if (cams.size > 1) {
@@ -1127,11 +1133,11 @@ class MainActivity : AppCompatActivity() {
                 val on = c.id == a.cam.id
                 val tv = TextView(this).apply {
                     text = c.badge
-                    textSize = 11f
+                    textSize = 10f
                     typeface = SiType.semi(this@MainActivity)
                     setTextColor(getColor(if (on) R.color.navy_text else R.color.label))
                     setBackgroundResource(if (on) R.drawable.pill_on else R.drawable.pill_off)
-                    val px = (9 * resources.displayMetrics.density).toInt()
+                    val px = (8 * resources.displayMetrics.density).toInt()
                     setPadding(px, px * 2 / 3, px, px * 2 / 3)
                     setOnClickListener { if (recording == null) applyChoice(choice.copy(cameraId = c.id, quality = null, fps = null)) }
                 }
@@ -1153,7 +1159,7 @@ class MainActivity : AppCompatActivity() {
             val n = (free / per).toLong()
             val batt = (getSystemService(BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
             val left = if (n >= 10_000) "9999+" else "$n"
-            b.minutes.text = if (batt in 0..100) "$left shots\n▮ $batt%" else "$left shots"
+            b.minutes.text = if (batt in 0..100) "$left shots · $batt%" else "$left shots"
             b.minutes.setTextColor(getColor(when { n < 20 -> R.color.error; n < 100 -> R.color.warn; else -> R.color.value }))
             return
         }
@@ -1164,7 +1170,7 @@ class MainActivity : AppCompatActivity() {
             else -> "${mins.toInt()} min"
         }
         val batt = (getSystemService(BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-        b.minutes.text = if (batt in 0..100) "$left\n▮ $batt%" else left
+        b.minutes.text = if (batt in 0..100) "$left · $batt%" else left
         b.minutes.setTextColor(getColor(when { mins < 5 -> R.color.error; mins < 20 -> R.color.warn; else -> R.color.value }))
     }
 
@@ -1579,9 +1585,9 @@ class MainActivity : AppCompatActivity() {
                 bs.connect(id, ConstraintSet.BOTTOM, R.id.record, ConstraintSet.BOTTOM)
             }
             beside(R.id.lenses, ConstraintSet.WRAP_CONTENT, ConstraintSet.WRAP_CONTENT, R.id.record, true)
-            beside(R.id.clips, dp(38), dp(38), R.id.lenses, true)
+            beside(R.id.clips, dp(34), dp(34), R.id.lenses, true)
             beside(R.id.zoom, dp(220), dp(44), R.id.record, false)
-            beside(R.id.settings, dp(38), dp(38), R.id.zoom, false)
+            beside(R.id.settings, dp(34), dp(34), R.id.zoom, false)
             bs.applyTo(b.bottomPanel)
         }
         vis.forEach { (v, st) -> v.visibility = st }
@@ -1589,9 +1595,10 @@ class MainActivity : AppCompatActivity() {
 
         // Slimmer strips in landscape.
         b.vu.layoutParams = (b.vu.layoutParams as android.widget.LinearLayout.LayoutParams).apply {
-            height = dp(if (land) 7 else 10); topMargin = dp(if (land) 2 else 4)
+            height = dp(if (land) 5 else 6); topMargin = dp(if (land) 2 else 3)
         }
-        b.divider.visibility = if (land) View.GONE else View.VISIBLE
+        b.divider.visibility = View.GONE
+        b.quick.visibility = if (quickShown) View.VISIBLE else View.GONE
         for (i in 0 until b.quick.childCount) {
             val c = b.quick.getChildAt(i)
             c.layoutParams = (c.layoutParams as android.widget.LinearLayout.LayoutParams).apply { height = dp(if (land) 30 else 36) }
@@ -1764,12 +1771,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Copies a small frame from the viewfinder and works out the aids off the main thread. */
+    /** The row of setting cells: hidden while shooting, back with a tap on the top line. */
+    private var quickShown = false
+    private val foldQuick = Runnable { setQuickShown(false) }
+    private fun setQuickShown(show: Boolean) {
+        ui.removeCallbacks(foldQuick)
+        if (show) ui.postDelayed(foldQuick, 6000)
+        if (show == quickShown) return
+        quickShown = show
+        b.quick.visibility = if (show) View.VISIBLE else View.GONE
+        if (show) { b.quick.alpha = 0f; b.quick.animate().alpha(1f).setDuration(150).start() }
+        refreshHud()
+    }
+
     /** Touches always come first: the assist grab waits while a finger is on the screen. */
     private var touching = false
     private var lastTouchMs = 0L
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         touching = ev.actionMasked != MotionEvent.ACTION_UP && ev.actionMasked != MotionEvent.ACTION_CANCEL
         lastTouchMs = android.os.SystemClock.uptimeMillis()
+        // Using the cells keeps them open; they fold six seconds after the last touch.
+        if (quickShown) { ui.removeCallbacks(foldQuick); if (!touching) ui.postDelayed(foldQuick, 6000) }
         return super.dispatchTouchEvent(ev)
     }
 
