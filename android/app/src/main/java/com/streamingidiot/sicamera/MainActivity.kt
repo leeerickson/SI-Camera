@@ -116,6 +116,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var b: ActivityMainBinding
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
+    /** Eases zoom toward the slider so even a fast slide moves smoothly. */
+    private val zoomGlide = ZoomGlide { v ->
+        val h = hiRes
+        if (h != null) {
+            val lo = h.zoomRange.lower; val hi = h.zoomRange.upper
+            h.zoomRatio = (lo * Math.pow((hi / lo).toDouble(), v.toDouble())).toFloat()
+            b.zoom.label = String.format(Locale.US, "%.1f×", h.zoomRatio)
+            h.repeat()
+        } else camera?.cameraControl?.setLinearZoom(v)
+    }
     private var videoCapture: VideoCapture<Recorder>? = null
     private var imageCapture: ImageCapture? = null
     /** Stills instead of video: same lenses, exposure, focus, white balance and looks. */
@@ -645,7 +655,7 @@ class MainActivity : AppCompatActivity() {
             camera?.cameraInfo?.zoomState?.removeObservers(this)
             camera?.cameraInfo?.zoomState?.observe(this) { z ->
                 b.zoom.label = String.format(Locale.US, "%.1f×", z.zoomRatio)
-                b.zoom.value = z.linearZoom
+                if (!zoomGlide.running) { b.zoom.value = z.linearZoom; zoomGlide.jump(z.linearZoom) }
             }
             applyControls()
             refreshHud()
@@ -753,7 +763,7 @@ class MainActivity : AppCompatActivity() {
         readFocusRange()
         active = Active(cam, Q8K, HDR_MODES.last(), fps, Q8K.w, Q8K.h, bps, false)
         b.overlay.videoW = Q8K.w; b.overlay.videoH = Q8K.h; b.overlay.invalidate()
-        b.zoom.label = "1.0×"; b.zoom.value = 0f
+        b.zoom.label = "1.0×"; b.zoom.value = 0f; zoomGlide.jump(0f)
         refreshModeChips()
         refreshHud()
         val off = mutableListOf("HDR")
@@ -908,7 +918,7 @@ class MainActivity : AppCompatActivity() {
             camera?.cameraInfo?.zoomState?.removeObservers(this)
             camera?.cameraInfo?.zoomState?.observe(this) { z ->
                 b.zoom.label = String.format(Locale.US, "%.1f×", z.zoomRatio)
-                b.zoom.value = z.linearZoom
+                if (!zoomGlide.running) { b.zoom.value = z.linearZoom; zoomGlide.jump(z.linearZoom) }
             }
             applyControls()
             refreshHud()
@@ -1045,9 +1055,11 @@ class MainActivity : AppCompatActivity() {
                     b.zoom.label = String.format(Locale.US, "%.1f×", h.zoomRatio)
                     val lo = h.zoomRange.lower; val hi = h.zoomRange.upper
                     if (hi > lo) b.zoom.value = (Math.log((h.zoomRatio / lo).toDouble()) / Math.log((hi / lo).toDouble())).toFloat()
+                    zoomGlide.jump(b.zoom.value)
                     h.repeat()
                 } else {
                     val z = camera?.cameraInfo?.zoomState?.value ?: return true
+                    if (zoomGlide.running) zoomGlide.jump(z.linearZoom)
                     camera?.cameraControl?.setZoomRatio((z.zoomRatio * d.scaleFactor).coerceIn(z.minZoomRatio, z.maxZoomRatio))
                 }
                 return true
@@ -1196,23 +1208,20 @@ class MainActivity : AppCompatActivity() {
         b.exposure.onChange = { v -> expValue = v; applyControls() }
         b.exposure.onReset = { expValue = 0.5f; b.exposure.value = 0.5f; applyControls() }
         b.zoom.vertical = false
-        b.zoom.onChange = { v ->
-            val h = hiRes
-            if (h != null) {
-                val lo = h.zoomRange.lower; val hi = h.zoomRange.upper
-                h.zoomRatio = (lo * Math.pow((hi / lo).toDouble(), v.toDouble())).toFloat()
-                b.zoom.label = String.format(Locale.US, "%.1f×", h.zoomRatio)
-                h.repeat()
-            } else camera?.cameraControl?.setLinearZoom(v)
-        }
+        // The slider sets where zoom is heading; zoomGlide eases the lens there.
+        b.zoom.onChange = { v -> zoomGlide.to(v) }
         b.zoom.onReset = {
             val h = hiRes
-            if (h != null) {
-                h.zoomRatio = 1f; b.zoom.label = "1.0×"
+            val t = if (h != null) {
                 val lo = h.zoomRange.lower; val hi = h.zoomRange.upper
-                b.zoom.value = if (hi > lo) (Math.log((1f / lo).toDouble()) / Math.log((hi / lo).toDouble())).toFloat() else 0f
-                h.repeat()
-            } else camera?.cameraControl?.setZoomRatio(1f)
+                if (hi > lo) (Math.log((1f / lo).toDouble()) / Math.log((hi / lo).toDouble())).toFloat() else 0f
+            } else {
+                val z = camera?.cameraInfo?.zoomState?.value
+                if (z != null && z.maxZoomRatio > z.minZoomRatio)
+                    ((1f / z.minZoomRatio - 1f) / (1f / z.minZoomRatio - 1f / z.maxZoomRatio)).coerceIn(0f, 1f) else 0f
+            }
+            b.zoom.value = t
+            zoomGlide.to(t)
         }
 
         b.expMode.setOnClickListener {
