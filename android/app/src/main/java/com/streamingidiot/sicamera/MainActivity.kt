@@ -480,6 +480,11 @@ class MainActivity : AppCompatActivity() {
      *  camera accepts one. Phones often allow 4K HDR or 4K60 but not both at once. */
     fun bindBest() {
         val p = provider ?: return
+        rebinding = true
+        try { bindBestInner(p) } finally { rebinding = false }
+    }
+
+    private fun bindBestInner(p: ProcessCameraProvider) {
         val cam = currentCam() ?: return
         choice.save(this)
         if (photoMode) { stop8K(); bindPhoto(p, cam); return }
@@ -890,6 +895,8 @@ class MainActivity : AppCompatActivity() {
         // Combinations that claimed HDR but wrote a normal (SDR) file on this phone: skip them,
         // or run them without the live look if the look was the only difference.
         val comboKey = "${cam.id}|${q.name}|${hdr.key}|$fps|$wantStab|$smooth"
+        // Never leave a recorder from an earlier bind in place: it can't record once unbound.
+        videoCapture = null
         val hdrBad = hdr.key != "sdr" && prefs.getBoolean("fakeHdr:$comboKey", false)
         val hdrBadWithLook = hdr.key != "sdr" && prefs.getBoolean("fakeHdr:$comboKey|fx", false)
         if (hdrBad) { bindLog += "${q.label} · ${hdr.short} · $fps fps: skipped, wrote SDR last time"; return false }
@@ -996,13 +1003,23 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("MissingPermission")
     private fun toggleRecording() {
         if (photoMode) { takePhoto(); return }
+        // A double tap shouldn't start and instantly stop a take.
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastToggleMs < 600) return
+        lastToggleMs = now
         hiRes?.let { h ->
             if (h.recording) { h.stopRecording(); hiResStopped() }
             else { mic.stop(); h.startRecording(clipRotation(active?.cam?.id ?: "0")); hiResStarted() }
             return
         }
-        recording?.let { it.stop(); return }
-        val vc = videoCapture ?: return
+        recording?.let {
+            it.stop()
+            // Safety net: if the camera never confirms the stop, free the button anyway.
+            ui.postDelayed(stopWatchdog, 4000)
+            return
+        }
+        if (rebinding) { toast("One moment, the camera is switching settings."); return }
+        val vc = videoCapture ?: run { toast("Camera is restarting. Try again in a second."); bindBest(); return }
         mic.stop()   // hand the microphone to the recorder
         val name = ClipName.make(this)
         val values = ContentValues().apply {
@@ -1016,12 +1033,48 @@ class MainActivity : AppCompatActivity() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             pending = pending.withAudioEnabled()
         }
-        recording = pending.start(ContextCompat.getMainExecutor(this)) { ev -> onRecordEvent(ev) }
+        val rec = pending.start(ContextCompat.getMainExecutor(this)) { ev -> onRecordEvent(ev) }
+        recording = rec
+        // Safety net: a take the camera never starts would leave the button stuck on "stop".
+        ui.postDelayed({
+            if (recording === rec && !takeLive) {
+                rec.close(); recording = null
+                resetRecordUi()
+                toast("The camera didn't start recording, so it's restarting. Press record again.", long = true)
+                bindBest()
+            }
+        }, 4000)
+    }
+
+    private var lastToggleMs = 0L
+    /** True between the camera's Start and Finalize for the current take. */
+    private var takeLive = false
+    /** True while bindBest is swapping use cases; record waits for it. */
+    private var rebinding = false
+    private val stopWatchdog = Runnable {
+        val r = recording ?: return@Runnable
+        r.close(); recording = null; takeLive = false
+        takeEnded(); resetRecordUi()
+        toast("The camera was slow to finish that take. It should still be in Clips.", long = true)
+        refreshStorage()
+    }
+
+    /** Puts the record button and controls back to ready. */
+    private fun resetRecordUi() {
+        lockRotation(false)
+        b.record.setBackgroundResource(R.drawable.record_idle)
+        b.record.contentDescription = "Record"
+        b.timer.setBackgroundResource(R.drawable.rec_badge)
+        b.timer.text = "00:00:00"
+        b.audioMeter.progress = 0
+        setControlsEnabled(true)
+        startMic()
     }
 
     private fun onRecordEvent(ev: VideoRecordEvent) {
         when (ev) {
             is VideoRecordEvent.Start -> {
+                takeLive = true
                 lastTimerSec = -1
                 takeStarted()
                 setQuickShown(false)
@@ -1043,6 +1096,13 @@ class MainActivity : AppCompatActivity() {
                 b.vu.push(MicMeter.dbfs(amp.toFloat()))
             }
             is VideoRecordEvent.Finalize -> {
+                ui.removeCallbacks(stopWatchdog)
+                takeLive = false
+                // A late finish from a take the safety net already closed: just keep the file.
+                if (recording == null) {
+                    if (!ev.hasError() || ev.outputResults.outputUri != android.net.Uri.EMPTY) Clips.add(this, ev.outputResults.outputUri, active?.summary ?: "CLIP")
+                    return
+                }
                 recording = null
                 takeEnded()
                 lockRotation(false)
