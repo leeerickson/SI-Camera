@@ -1,0 +1,312 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black">
+
+    <androidx.camera.view.PreviewView
+        android:id="@+id/preview"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:implementationMode="performance"
+        app:scaleType="fitCenter"
+        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/topPanel" />
+
+    <!-- 8K preview (Camera2 direct); CameraX's preview is used for everything else -->
+    <TextureView
+        android:id="@+id/hires"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/topPanel" />
+
+    <!-- Zebras, false colour and focus peaking -->
+    <com.streamingidiot.sicamera.AssistView
+        android:id="@+id/assist"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/topPanel" />
+
+    <com.streamingidiot.sicamera.OverlayView
+        android:id="@+id/overlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/topPanel" />
+
+    <View
+        android:id="@+id/focusRing"
+        android:layout_width="72dp"
+        android:layout_height="72dp"
+        android:background="@drawable/focus_ring"
+        android:visibility="gone"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- The picture sits between the two strips, so the whole 16:9 frame is always visible -->
+    <!-- Top: a dark strip with the recording format, timecode and what's left -->
+    <LinearLayout
+        android:id="@+id/topPanel"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="@drawable/scrim_top"
+        android:orientation="vertical"
+        android:paddingStart="10dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="4dp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <!-- Format, timecode and what's left: a row in portrait, a stack in landscape -->
+        <LinearLayout
+            android:id="@+id/infoRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/summary"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fontFamily="@font/inter"
+                android:text="STARTING…"
+                android:textColor="@color/label"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/timer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/rec_badge"
+                android:fontFamily="@font/inter"
+                android:paddingHorizontal="8dp"
+                android:paddingVertical="2dp"
+                android:text="00:00:00"
+                android:textColor="@color/label"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/minutes"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fontFamily="@font/inter"
+                android:gravity="end"
+                android:textColor="@color/value"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <!-- Audio level, always on: the mic while idle, the recording while recording -->
+        <com.streamingidiot.sicamera.VuMeter
+            android:id="@+id/vu"
+            android:layout_width="match_parent"
+            android:layout_height="16dp"
+            android:layout_marginTop="6dp"
+            android:contentDescription="Audio level" />
+
+        <View
+            android:id="@+id/divider"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_marginTop="5dp"
+            android:background="#33FFFFFF" />
+
+        <!-- Tap a cell to change it -->
+        <LinearLayout
+            android:id="@+id/quick"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <TextView android:id="@+id/resMode" style="@style/Cell" android:layout_weight="0.9" />
+            <TextView android:id="@+id/expMode" style="@style/Cell" android:layout_weight="1.45" />
+            <TextView android:id="@+id/readout" style="@style/Cell" android:visibility="gone" />
+            <TextView android:id="@+id/wbMode" style="@style/Cell" />
+            <TextView android:id="@+id/lookMode" style="@style/Cell" />
+            <TextView android:id="@+id/sky" style="@style/Cell" android:layout_weight="0.8" />
+            <TextView android:id="@+id/focusMode" style="@style/Cell" />
+            <TextView android:id="@+id/guides" style="@style/Cell" android:layout_weight="0.9" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Kept for the code that writes to them; not shown in this layout. -->
+    <TextView android:id="@+id/wordmark" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone"
+        app:layout_constraintStart_toStartOf="parent" app:layout_constraintTop_toTopOf="parent" />
+    <TextView android:id="@+id/rate" android:layout_width="0dp" android:layout_height="0dp" android:visibility="gone"
+        app:layout_constraintStart_toStartOf="parent" app:layout_constraintTop_toTopOf="parent" />
+
+    <com.streamingidiot.sicamera.SISlider
+        android:id="@+id/exposure"
+        android:layout_width="44dp"
+        android:layout_height="240dp"
+        android:layout_marginEnd="4dp"
+        android:contentDescription="Exposure"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <!-- Manual focus: drag for a smooth pull; near at the top, infinity at the bottom -->
+    <com.streamingidiot.sicamera.SISlider
+        android:id="@+id/focus"
+        android:layout_width="44dp"
+        android:layout_height="240dp"
+        android:layout_marginStart="4dp"
+        android:contentDescription="Manual focus"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <com.streamingidiot.sicamera.ScopeView
+        android:id="@+id/scope"
+        android:layout_width="124dp"
+        android:layout_height="68dp"
+        android:layout_marginStart="10dp"
+        android:layout_marginBottom="8dp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+        app:layout_constraintStart_toStartOf="parent" />
+
+    <TextView
+        android:id="@+id/toast"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="24dp"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/chip"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="10dp"
+        android:textColor="@color/text"
+        android:textSize="13sp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/bottomPanel"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
+
+    <!-- Bottom: zoom, lenses and the transport row -->
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:id="@+id/bottomPanel"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:background="@drawable/scrim_bottom"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent">
+
+        <com.streamingidiot.sicamera.SISlider
+            android:id="@+id/zoom"
+            android:layout_width="220dp"
+            android:layout_height="44dp"
+            android:contentDescription="Zoom"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="parent" />
+
+        <LinearLayout
+            android:id="@+id/lenses"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="5dp"
+            android:orientation="horizontal"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/zoom" />
+
+        <ImageButton
+            android:id="@+id/record"
+            android:layout_width="70dp"
+            android:layout_height="70dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/record_idle"
+            android:contentDescription="Record"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/lenses" />
+
+        <!-- VIDEO / PHOTO switch under the shutter (a sideways swipe on the picture works too). -->
+        <TextView
+            android:id="@+id/mode"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:contentDescription="Switch between video and photo"
+            android:fontFamily="@font/bai_jamjuree_semibold"
+            android:letterSpacing="0.12"
+            android:paddingStart="14dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="4dp"
+            android:text="VIDEO    PHOTO"
+            android:textColor="@color/value"
+            android:textSize="9sp"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toBottomOf="@id/record" />
+
+        <TextView
+            android:id="@+id/clips"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="28dp"
+            android:background="@drawable/square_button"
+            android:contentDescription="Clips: review and trim"
+            android:gravity="center"
+            android:letterSpacing="0.08"
+            android:text="CLIPS"
+            android:textColor="@color/label"
+            android:textSize="7sp"
+            android:textStyle="bold"
+            app:layout_constraintBottom_toBottomOf="@id/record"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintTop_toTopOf="@id/record" />
+
+        <ProgressBar
+            android:id="@+id/audioMeter"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:visibility="gone"
+            android:layout_width="52dp"
+            android:layout_height="4dp"
+            android:layout_marginTop="6dp"
+            android:max="100"
+            android:progressBackgroundTint="#55FFFFFF"
+            android:progressTint="@color/ok"
+            app:layout_constraintEnd_toEndOf="@id/clips"
+            app:layout_constraintStart_toStartOf="@id/clips"
+            app:layout_constraintTop_toBottomOf="@id/clips" />
+
+        <ImageButton
+            android:id="@+id/settings"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginEnd="28dp"
+            android:background="@drawable/square_button"
+            android:contentDescription="Quality settings"
+            android:src="@drawable/ic_tune"
+            app:layout_constraintBottom_toBottomOf="@id/record"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintTop_toTopOf="@id/record" />
+    </androidx.constraintlayout.widget.ConstraintLayout>
+
+</androidx.constraintlayout.widget.ConstraintLayout>

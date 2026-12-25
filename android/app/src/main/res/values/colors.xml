@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Streaming Idiot style guide v1, SI plugin family -->
+    <color name="ground">#23213D</color>
+    <color name="header">#1C1A33</color>
+    <color name="glass">#16152A</color>
+    <color name="glass_t">#C716152A</color>
+    <color name="control">#2B2848</color>
+    <color name="bezel">#4A4672</color>
+    <color name="label">#FFFFFF</color>
+    <color name="value">#A9A5C4</color>
+    <color name="text">#D4D1E6</color>
+    <color name="cyan">#6FE3FF</color>
+    <color name="peach">#F6A58A</color>
+    <color name="gold">#F4C66E</color>
+    <color name="navy_text">#14183C</color>
+    <color name="ok">#5EE08A</color>
+    <color name="warn">#FFB020</color>
+    <color name="error">#FF5C6C</color>
+    <color name="live">#FF4D6A</color>
+    <color name="accent1">#FF5EDB</color>
+    <color name="accent2">#7B4DFF</color>
+</resources>

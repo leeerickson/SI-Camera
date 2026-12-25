@@ -1,0 +1,80 @@
+name: SI Camera (Android)
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to publish the "Latest build" pre-release with the APK
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug and release APKs
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: "1.0.${{ github.run_number }}"
+        shell: bash
+        run: |
+          chmod +x gradlew
+          # Maven Central sometimes answers 429 (too many requests) to shared runners: retry.
+          for n in 1 2 3; do
+            ./gradlew --no-daemon assembleDebug assembleRelease 2>&1 | tee gradle.log && break
+            grep -q "status code 429\|Could not resolve" gradle.log || exit 1
+            [ "$n" = 3 ] && exit 1
+            echo "Dependency download refused, retrying in $((n * 30)) s"; sleep $((n * 30))
+          done
+          mkdir -p ../out
+          cp app/build/outputs/apk/release/app-release.apk ../out/SI-Camera.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../out/SI-Camera-debug.apk
+          ls -l ../out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SI-Camera-Android
+          path: out/SI-Camera.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SI-Camera-Android-debug
+          path: out/SI-Camera-debug.apk
+          if-no-files-found: error
+
+      - name: Publish the APK as the "Latest build" pre-release (direct download link)
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: .
+        run: |
+          gh release delete latest-build --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest-build out/SI-Camera.apk \
+            --prerelease --target "${{ github.sha }}" --title "SI Camera latest build (${{ github.ref_name }})" \
+            --notes "Built from ${{ github.sha }}. Tap SI-Camera.apk on your Android phone to download and install."
