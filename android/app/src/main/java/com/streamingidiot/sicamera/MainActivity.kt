@@ -144,6 +144,8 @@ class MainActivity : AppCompatActivity() {
     private var aeLocked = false
     /** Exposure held only because a take is running (Settings › Exposure during a take). */
     private var aeLockedForTake = false
+    /** The camera combination now bound, to mark it if it claims HDR but writes SDR. */
+    private var boundCombo = ""
     val lockExposureOnRecord get() = prefs.getBoolean("recAeLock", false)
     fun setLockExposureOnRecord(on: Boolean) = prefs.edit().putBoolean("recAeLock", on).apply()
 
@@ -885,6 +887,12 @@ class MainActivity : AppCompatActivity() {
             .setQualitySelector(QualitySelector.from(q.quality))
             .setTargetVideoEncodingBitRate(bps)
             .build()
+        // Combinations that claimed HDR but wrote a normal (SDR) file on this phone: skip them,
+        // or run them without the live look if the look was the only difference.
+        val comboKey = "${cam.id}|${q.name}|${hdr.key}|$fps|$wantStab|$smooth"
+        val hdrBad = hdr.key != "sdr" && prefs.getBoolean("fakeHdr:$comboKey", false)
+        val hdrBadWithLook = hdr.key != "sdr" && prefs.getBoolean("fakeHdr:$comboKey|fx", false)
+        if (hdrBad) { bindLog += "${q.label} · ${hdr.short} · $fps fps: skipped, wrote SDR last time"; return false }
         val smoothStab = wantStab && smooth && runCatching { Preview.getPreviewCapabilities(cam.info).isStabilizationSupported }.getOrDefault(false)
         if (wantStab && smooth && !smoothStab) return false
         val stab = wantStab && !smoothStab && caps.isStabilizationSupported
@@ -923,8 +931,8 @@ class MainActivity : AppCompatActivity() {
         return try {
             lookEffect?.close(); lookEffect = null
             nightOn = false
-            val effect = makeLookEffect()
-            lookUnavailable = false
+            val effect = if (hdrBadWithLook) null else makeLookEffect()
+            lookUnavailable = hdrBadWithLook && graded
             try {
                 bindWith(effect)
                 lookEffect = effect
@@ -953,6 +961,7 @@ class MainActivity : AppCompatActivity() {
             }
             videoCapture = vc
             imageCapture = null
+            boundCombo = comboKey + if (lookEffect != null) "|fx" else ""
             val res = vc.resolutionInfo?.resolution
             val w = res?.let { max(it.width, it.height) } ?: q.w
             val h = res?.let { min(it.width, it.height) } ?: q.h
@@ -1054,6 +1063,7 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     if (ev.error == VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) toast("Storage is full, so the clip ended there. It's saved.", long = true)
                     Clips.add(this, ev.outputResults.outputUri, active?.summary ?: "CLIP")
+                    checkHdr(ev.outputResults.outputUri)
                     if (ev.error != VideoRecordEvent.Finalize.ERROR_INSUFFICIENT_STORAGE) toast("Saved to Movies › SI Camera")
                     if (bakeLook && graded) Baker.enqueue(this, ev.outputResults.outputUri, liveLook, sky, active?.summary ?: "CLIP")
                 }
@@ -1062,6 +1072,59 @@ class MainActivity : AppCompatActivity() {
             else -> {}
         }
     }
+
+    /**
+     * Reads the saved file back to see whether it really is HDR (10-bit with an HLG or PQ
+     * transfer). If the camera claimed HDR but wrote a normal file, say so, mark that
+     * combination, and rebind so the next take uses one that truly records HDR.
+     */
+    private fun checkHdr(uri: android.net.Uri) {
+        val a = active ?: return
+        if (a.hdr.key == "sdr" || a.photo != null) return
+        val combo = boundCombo
+        Thread {
+            val got = fileColour(uri)
+            ui.post {
+                when {
+                    got == null -> {}
+                    got.hdr -> toast("Saved · ${got.label} confirmed")
+                    else -> {
+                        prefs.edit().putBoolean("fakeHdr:$combo", true).apply()
+                        toast("That take came out ${got.label}, not HDR. This phone won't give real HDR with these settings, so the next take uses a combination that does.", long = true)
+                        if (recording == null) bindBest()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private class FileColour(val hdr: Boolean, val label: String)
+
+    private fun fileColour(uri: android.net.Uri): FileColour? = runCatching {
+        val ex = android.media.MediaExtractor()
+        try {
+            ex.setDataSource(this, uri, null)
+            for (i in 0 until ex.trackCount) {
+                val f = ex.getTrackFormat(i)
+                val mime = f.getString(android.media.MediaFormat.KEY_MIME) ?: continue
+                if (!mime.startsWith("video/")) continue
+                val transfer = if (f.containsKey(android.media.MediaFormat.KEY_COLOR_TRANSFER)) f.getInteger(android.media.MediaFormat.KEY_COLOR_TRANSFER) else -1
+                val profile = if (f.containsKey(android.media.MediaFormat.KEY_PROFILE)) f.getInteger(android.media.MediaFormat.KEY_PROFILE) else -1
+                val tenBit = mime == android.media.MediaFormat.MIMETYPE_VIDEO_HEVC &&
+                    profile in setOf(android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                        android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10,
+                        android.media.MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10Plus) ||
+                    mime == android.media.MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION
+                return@runCatching when (transfer) {
+                    android.media.MediaFormat.COLOR_TRANSFER_HLG -> FileColour(true, "HDR HLG${if (tenBit) " 10-bit" else ""}")
+                    android.media.MediaFormat.COLOR_TRANSFER_ST2084 -> FileColour(true, "HDR10 (PQ)${if (tenBit) " 10-bit" else ""}")
+                    -1 -> if (tenBit) FileColour(true, "10-bit HDR") else FileColour(false, "normal 8-bit video (SDR)")
+                    else -> FileColour(false, "normal video (SDR)")
+                }
+            }
+            null
+        } finally { ex.release() }
+    }.getOrNull()
 
     private fun setControlsEnabled(on: Boolean) {
         b.settings.isEnabled = on
